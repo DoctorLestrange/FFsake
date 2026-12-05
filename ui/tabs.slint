@@ -1,0 +1,820 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { AppState } from "state.slint";
+import {
+    FBadge, FButton, FCheck, FCombo, FFormRow, FGroup,
+    FInput, FScaleSpin, FSegmented, FSlider, FSpin
+} from "components.slint";
+
+export component VideoTabView inherits ScrollView {
+    content-width: self.visible-width;
+    content-height: vcol.preferred-height;
+
+    vcol := VerticalLayout {
+        width: parent.visible-width;
+        padding: 16px;
+        spacing: 12px;
+
+        FGroup {
+            title: "VIDEO STREAM";
+            FSegmented {
+                options: ["Re-encode Video", "Stream Copy (-c:v copy)", "Disable Video (-vn)"];
+                current-index <=> AppState.video_mode_idx;
+                selected(_) => { AppState.config_changed(); }
+            }
+            Text {
+                text: AppState.video_mode_idx == 0
+                    ? "Re-encode video stream with selected codec, scaling, and quality controls."
+                    : AppState.video_mode_idx == 1
+                    ? "Copy video bitstream losslessly without re-encoding (filters & scaling disabled)."
+                    : "Omit all video streams from output (-vn).";
+                font-size: 11px;
+                color: Theme.text_muted;
+                wrap: word-wrap;
+            }
+        }
+
+        FGroup {
+            title: "CODEC & RATE CONTROL";
+            property <bool> enc_on: AppState.video_mode_idx == 0;
+
+            FFormRow {
+                label: "Video Encoder:";
+                FCombo {
+                    enabled: enc_on;
+                    model: AppState.video_codec_labels;
+                    current-index <=> AppState.video_codec_idx;
+                    selected(idx) => { AppState.video_codec_changed(idx); }
+                }
+            }
+            FFormRow {
+                label: "Rate Control:";
+                FCombo {
+                    enabled: enc_on && AppState.video_rc_enabled;
+                    model: AppState.video_rc_labels;
+                    current-index <=> AppState.video_rc_idx;
+                    selected(idx) => { AppState.video_rc_changed(idx); }
+                }
+            }
+            if AppState.video_show_crf : FFormRow {
+                label: AppState.video_crf_label;
+                HorizontalLayout {
+                    spacing: 10px;
+                    FSlider {
+                        horizontal-stretch: 1;
+                        enabled: enc_on;
+                        minimum: AppState.video_crf_min;
+                        maximum: AppState.video_crf_max;
+                        value <=> AppState.video_crf;
+                        value-changed(_) => { AppState.config_changed(); }
+                    }
+                    FSpin {
+                        width: 110px;
+                        enabled: enc_on;
+                        minimum: AppState.video_crf_min;
+                        maximum: AppState.video_crf_max;
+                        value <=> AppState.video_crf;
+                        value-changed(_) => { AppState.config_changed(); }
+                    }
+                }
+            }
+            if AppState.video_show_bitrate : FFormRow {
+                label: "Target Bitrate:";
+                FSpin {
+                    enabled: enc_on;
+                    minimum: 100;
+                    maximum: 200000;
+                    step: 250;
+                    suffix: "kb/s";
+                    value <=> AppState.video_bitrate_kbps;
+                    value-changed(_) => { AppState.config_changed(); }
+                }
+            }
+            if AppState.video_show_vbv : FFormRow {
+                label: "Bitrate Cap (VBV):";
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Max:"; font-size: 12px; color: Theme.text_secondary; vertical-alignment: center; }
+                    FSpin {
+                        horizontal-stretch: 1;
+                        enabled: enc_on;
+                        minimum: 0;
+                        maximum: 200000;
+                        step: 250;
+                        suffix: "kb/s";
+                        special-zero-text: "Unset";
+                        value <=> AppState.video_maxrate_kbps;
+                        value-changed(_) => { AppState.config_changed(); }
+                    }
+                    Text { text: "Buf:"; font-size: 12px; color: Theme.text_secondary; vertical-alignment: center; }
+                    FSpin {
+                        horizontal-stretch: 1;
+                        enabled: enc_on;
+                        minimum: 0;
+                        maximum: 400000;
+                        step: 500;
+                        suffix: "kb/s";
+                        special-zero-text: "Auto";
+                        value <=> AppState.video_bufsize_kbps;
+                        value-changed(_) => { AppState.config_changed(); }
+                    }
+                }
+            }
+            if AppState.video_show_twopass : FFormRow {
+                label: "";
+                FCheck {
+                    enabled: enc_on && AppState.video_twopass_enabled;
+                    text: "Enable 2-Pass Encoding (applies to VBR / CBR)";
+                    checked <=> AppState.video_twopass;
+                    toggled(_) => { AppState.config_changed(); }
+                }
+            }
+        }
+
+        FGroup {
+            title: "RESOLUTION & SCALING (DOWNSCALE / UPSCALE)";
+            property <bool> enc_on: AppState.video_mode_idx == 0;
+
+            FFormRow {
+                label: "Target Resolution:";
+                FCombo {
+                    enabled: enc_on;
+                    model: AppState.scale_preset_labels;
+                    current-index <=> AppState.scale_preset_idx;
+                    selected(idx) => { AppState.scale_preset_changed(idx); }
+                }
+            }
+
+            if AppState.scale_show_details : VerticalLayout {
+                spacing: 10px;
+
+                FFormRow {
+                    label: "Width × Height:";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "W:"; font-size: 12px; color: Theme.text_secondary; vertical-alignment: center; }
+                        FSpin {
+                            horizontal-stretch: 1;
+                            enabled: enc_on;
+                            minimum: 2;
+                            maximum: 16384;
+                            step: 2;
+                            suffix: "px";
+                            value <=> AppState.scale_w;
+                            value-changed(v) => { AppState.scale_w_changed(v); }
+                        }
+                        Text { text: "H:"; font-size: 12px; color: Theme.text_secondary; vertical-alignment: center; }
+                        FSpin {
+                            horizontal-stretch: 1;
+                            enabled: enc_on;
+                            minimum: 2;
+                            maximum: 16384;
+                            step: 2;
+                            suffix: "px";
+                            value <=> AppState.scale_h;
+                            value-changed(v) => { AppState.scale_h_changed(v); }
+                        }
+                    }
+                }
+
+                FFormRow {
+                    label: "Aspect Ratio:";
+                    HorizontalLayout {
+                        spacing: 10px;
+                        FCheck {
+                            enabled: enc_on;
+                            text: "Lock Aspect Ratio";
+                            checked <=> AppState.scale_lock_ar;
+                            toggled(c) => { AppState.scale_lock_ar_toggled(c); }
+                        }
+                        FBadge { text: AppState.scale_driver_badge; }
+                    }
+                }
+
+                FFormRow {
+                    label: "Scale Mode:";
+                    FCombo {
+                        enabled: enc_on;
+                        model: AppState.scale_policy_labels;
+                        current-index <=> AppState.scale_policy_idx;
+                        selected(_) => { AppState.config_changed(); }
+                    }
+                }
+
+                FFormRow {
+                    label: "Algorithm:";
+                    FCombo {
+                        enabled: enc_on;
+                        model: AppState.scale_algo_labels;
+                        current-index <=> AppState.scale_algo_idx;
+                        selected(_) => { AppState.config_changed(); }
+                    }
+                }
+
+                FFormRow {
+                    label: "";
+                    Text {
+                        text: AppState.scale_summary;
+                        font-size: 11px;
+                        color: Theme.text_muted;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        FGroup {
+            title: "ENCODER PRESET, PROFILE & FRAME FORMAT";
+            property <bool> enc_on: AppState.video_mode_idx == 0;
+
+            FFormRow {
+                label: "Speed Preset:";
+                FCombo {
+                    enabled: enc_on && AppState.video_preset_enabled;
+                    model: AppState.video_preset_labels;
+                    current-index <=> AppState.video_preset_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "Tune:";
+                FCombo {
+                    enabled: enc_on && AppState.video_tune_enabled;
+                    model: AppState.video_tune_labels;
+                    current-index <=> AppState.video_tune_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "Profile & Level:";
+                HorizontalLayout {
+                    spacing: 8px;
+                    FCombo {
+                        horizontal-stretch: 1;
+                        enabled: enc_on && AppState.video_profile_enabled;
+                        model: AppState.video_profile_labels;
+                        current-index <=> AppState.video_profile_idx;
+                        selected(_) => { AppState.config_changed(); }
+                    }
+                    FCombo {
+                        horizontal-stretch: 1;
+                        enabled: enc_on && AppState.video_level_enabled;
+                        model: AppState.video_level_labels;
+                        current-index <=> AppState.video_level_idx;
+                        selected(_) => { AppState.config_changed(); }
+                    }
+                }
+            }
+            FFormRow {
+                label: "Pixel Format:";
+                FCombo {
+                    enabled: enc_on && AppState.video_pixfmt_enabled;
+                    model: AppState.video_pixfmt_labels;
+                    current-index <=> AppState.video_pixfmt_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "Frame Rate:";
+                HorizontalLayout {
+                    spacing: 8px;
+                    FCombo {
+                        horizontal-stretch: 1;
+                        enabled: enc_on;
+                        model: AppState.video_fps_presets;
+                        current-index <=> AppState.video_fps_idx;
+                        selected(_) => { AppState.config_changed(); }
+                    }
+                    if AppState.video_fps_idx == 9 : FInput {
+                        width: 110px;
+                        enabled: enc_on;
+                        text <=> AppState.video_fps_custom;
+                        placeholder: "e.g. 48";
+                        edited(_) => { AppState.config_changed(); }
+                    }
+                }
+            }
+            FFormRow {
+                label: "Keyframe (GOP):";
+                FSpin {
+                    enabled: enc_on;
+                    minimum: 0;
+                    maximum: 1000;
+                    suffix: "frames";
+                    special-zero-text: "Auto";
+                    value <=> AppState.video_gop;
+                    value-changed(_) => { AppState.config_changed(); }
+                }
+            }
+            if AppState.video_show_hvc1 : FFormRow {
+                label: "";
+                FCheck {
+                    enabled: enc_on;
+                    text: "Add QuickTime/Apple HEVC tag (-tag:v hvc1) for MP4/MOV";
+                    checked <=> AppState.video_hvc1;
+                    toggled(_) => { AppState.config_changed(); }
+                }
+            }
+        }
+    }
+}
+
+export component AudioTabView inherits ScrollView {
+    content-width: self.visible-width;
+    content-height: acol.preferred-height;
+
+    acol := VerticalLayout {
+        width: parent.visible-width;
+        padding: 16px;
+        spacing: 12px;
+
+        FGroup {
+            title: "AUDIO STREAM";
+            FSegmented {
+                options: ["Re-encode Audio", "Stream Copy (-c:a copy)", "Disable Audio (-an)"];
+                current-index <=> AppState.audio_mode_idx;
+                selected(_) => { AppState.config_changed(); }
+            }
+            Text {
+                text: AppState.audio_mode_idx == 0
+                    ? "Re-encode audio using the chosen codec and bitrate."
+                    : AppState.audio_mode_idx == 1
+                    ? "Copy audio stream without re-encoding (audio filters disabled)."
+                    : "Strip all audio streams (-an).";
+                font-size: 11px;
+                color: Theme.text_muted;
+                wrap: word-wrap;
+            }
+        }
+
+        FGroup {
+            title: "AUDIO CODEC & QUALITY";
+            property <bool> enc_on: AppState.audio_mode_idx == 0;
+
+            FFormRow {
+                label: "Audio Encoder:";
+                FCombo {
+                    enabled: enc_on;
+                    model: AppState.audio_codec_labels;
+                    current-index <=> AppState.audio_codec_idx;
+                    selected(idx) => { AppState.audio_codec_changed(idx); }
+                }
+            }
+            if AppState.audio_show_rc : FFormRow {
+                label: "Rate Control:";
+                FCombo {
+                    enabled: enc_on && AppState.audio_rc_enabled;
+                    model: AppState.audio_rc_labels;
+                    current-index <=> AppState.audio_rc_idx;
+                    selected(idx) => { AppState.audio_rc_changed(idx); }
+                }
+            }
+            if AppState.audio_show_bitrate : FFormRow {
+                label: "Audio Bitrate:";
+                FCombo {
+                    enabled: enc_on;
+                    model: AppState.audio_bitrate_labels;
+                    current-index <=> AppState.audio_bitrate_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+            if AppState.audio_show_vbr : FFormRow {
+                label: "VBR Quality (-q:a):";
+                FSpin {
+                    enabled: enc_on;
+                    minimum: AppState.audio_vbr_min;
+                    maximum: AppState.audio_vbr_max;
+                    value <=> AppState.audio_vbr;
+                    value-changed(_) => { AppState.config_changed(); }
+                }
+            }
+        }
+
+        FGroup {
+            title: "LAYOUT, SAMPLE RATE & AUDIO FILTERS";
+            property <bool> enc_on: AppState.audio_mode_idx == 0;
+
+            FFormRow {
+                label: "Sample Rate:";
+                FCombo {
+                    enabled: enc_on;
+                    model: AppState.audio_samplerate_labels;
+                    current-index <=> AppState.audio_samplerate_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "Channels:";
+                FCombo {
+                    enabled: enc_on;
+                    model: AppState.audio_channels_labels;
+                    current-index <=> AppState.audio_channels_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "Volume Gain:";
+                FScaleSpin {
+                    enabled: enc_on;
+                    minimum: -240;
+                    maximum: 240;
+                    step: 5;
+                    divisor: 10;
+                    suffix: " dB";
+                    raw-value <=> AppState.audio_volume_tenths;
+                    value-changed(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "";
+                FCheck {
+                    enabled: enc_on;
+                    text: "Apply EBU R128 Loudness Normalization (-af loudnorm)";
+                    checked <=> AppState.audio_loudnorm;
+                    toggled(_) => { AppState.config_changed(); }
+                }
+            }
+        }
+    }
+}
+
+export component FiltersTabView inherits ScrollView {
+    content-width: self.visible-width;
+    content-height: fcol.preferred-height;
+
+    fcol := VerticalLayout {
+        width: parent.visible-width;
+        padding: 16px;
+        spacing: 12px;
+
+        FGroup {
+            title: "GEOMETRY, DEINTERLACE & CROP";
+
+            FFormRow {
+                label: "Deinterlace:";
+                FCombo {
+                    model: AppState.deinterlace_labels;
+                    current-index <=> AppState.deinterlace_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "Rotate:";
+                FCombo {
+                    model: AppState.rotate_labels;
+                    current-index <=> AppState.rotate_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "Flip:";
+                HorizontalLayout {
+                    spacing: 16px;
+                    FCheck {
+                        text: "Horizontal Flip";
+                        checked <=> AppState.hflip;
+                        toggled(_) => { AppState.config_changed(); }
+                    }
+                    FCheck {
+                        text: "Vertical Flip";
+                        checked <=> AppState.vflip;
+                        toggled(_) => { AppState.config_changed(); }
+                    }
+                }
+            }
+            FFormRow {
+                label: "";
+                FCheck {
+                    text: "Enable Crop (crop=w:h:x:y)";
+                    checked <=> AppState.crop_enabled;
+                    toggled(_) => { AppState.config_changed(); }
+                }
+            }
+            if AppState.crop_enabled : FFormRow {
+                label: "Crop Box:";
+                HorizontalLayout {
+                    spacing: 6px;
+                    FInput { horizontal-stretch: 1; text <=> AppState.crop_w; placeholder: "W (1280)"; edited(_) => { AppState.config_changed(); } }
+                    FInput { horizontal-stretch: 1; text <=> AppState.crop_h; placeholder: "H (720)"; edited(_) => { AppState.config_changed(); } }
+                    FInput { horizontal-stretch: 1; text <=> AppState.crop_x; placeholder: "X (opt)"; edited(_) => { AppState.config_changed(); } }
+                    FInput { horizontal-stretch: 1; text <=> AppState.crop_y; placeholder: "Y (opt)"; edited(_) => { AppState.config_changed(); } }
+                }
+            }
+        }
+
+        FGroup {
+            title: "DENOISE, SHARPEN & COLOR EQ";
+
+            FFormRow {
+                label: "Denoise:";
+                FCombo {
+                    model: AppState.denoise_labels;
+                    current-index <=> AppState.denoise_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "";
+                FCheck {
+                    text: "Sharpen (unsharp)";
+                    checked <=> AppState.sharpen;
+                    toggled(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "";
+                FCheck {
+                    text: "Adjust Brightness / Contrast / Saturation (eq)";
+                    checked <=> AppState.eq_enabled;
+                    toggled(_) => { AppState.config_changed(); }
+                }
+            }
+            if AppState.eq_enabled : VerticalLayout {
+                spacing: 8px;
+                FFormRow {
+                    label: "Brightness:";
+                    FScaleSpin {
+                        minimum: -100; maximum: 100; step: 5; divisor: 100;
+                        raw-value <=> AppState.eq_brightness_hundredths;
+                        value-changed(_) => { AppState.config_changed(); }
+                    }
+                }
+                FFormRow {
+                    label: "Contrast:";
+                    FScaleSpin {
+                        minimum: 0; maximum: 300; step: 5; divisor: 100;
+                        raw-value <=> AppState.eq_contrast_hundredths;
+                        value-changed(_) => { AppState.config_changed(); }
+                    }
+                }
+                FFormRow {
+                    label: "Saturation:";
+                    FScaleSpin {
+                        minimum: 0; maximum: 300; step: 5; divisor: 100;
+                        raw-value <=> AppState.eq_saturation_hundredths;
+                        value-changed(_) => { AppState.config_changed(); }
+                    }
+                }
+            }
+        }
+
+        FGroup {
+            title: "SUBTITLES";
+
+            FFormRow {
+                label: "Subtitle Handling:";
+                FCombo {
+                    model: AppState.sub_mode_labels;
+                    current-index <=> AppState.sub_mode_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+            if AppState.sub_mode_idx == 3 : FFormRow {
+                label: "Subtitle File:";
+                HorizontalLayout {
+                    spacing: 6px;
+                    FInput {
+                        horizontal-stretch: 1;
+                        text <=> AppState.sub_burn_path;
+                        placeholder: "Path to .srt / .ass / .vtt subtitle file...";
+                        edited(_) => { AppState.config_changed(); }
+                    }
+                    FButton {
+                        text: "Browse...";
+                        clicked => { AppState.browse_subtitle_file(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component TrimMuxTabView inherits ScrollView {
+    content-width: self.visible-width;
+    content-height: tcol.preferred-height;
+
+    tcol := VerticalLayout {
+        width: parent.visible-width;
+        padding: 16px;
+        spacing: 12px;
+
+        FGroup {
+            title: "TRIM / TIME RANGE";
+            FFormRow {
+                label: "";
+                FCheck {
+                    text: "Enable Time Range Trim";
+                    checked <=> AppState.trim_enabled;
+                    toggled(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "Start / End:";
+                HorizontalLayout {
+                    spacing: 8px;
+                    FInput {
+                        horizontal-stretch: 1;
+                        enabled: AppState.trim_enabled;
+                        text <=> AppState.trim_start;
+                        placeholder: "Start (00:00:00)";
+                        edited(_) => { AppState.config_changed(); }
+                    }
+                    FInput {
+                        horizontal-stretch: 1;
+                        enabled: AppState.trim_enabled;
+                        text <=> AppState.trim_end;
+                        placeholder: "End (00:01:30)";
+                        edited(_) => { AppState.config_changed(); }
+                    }
+                    FButton {
+                        text: "End = Duration";
+                        enabled: AppState.trim_enabled && AppState.can_fill_duration;
+                        clicked => { AppState.fill_trim_duration(); }
+                    }
+                }
+            }
+            FFormRow {
+                label: "Seek Strategy:";
+                FCombo {
+                    enabled: AppState.trim_enabled;
+                    model: AppState.seek_mode_labels;
+                    current-index <=> AppState.seek_mode_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+        }
+
+        FGroup {
+            title: "STREAM MAPPING (-MAP)";
+            FFormRow {
+                label: "Mapping Mode:";
+                FCombo {
+                    model: AppState.map_mode_labels;
+                    current-index <=> AppState.map_mode_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+            if AppState.map_mode_idx == 2 : VerticalLayout {
+                spacing: 8px;
+                FFormRow {
+                    label: "Video Stream:";
+                    FCombo {
+                        model: AppState.map_video_streams;
+                        current-index <=> AppState.map_video_idx;
+                        selected(_) => { AppState.config_changed(); }
+                    }
+                }
+                FFormRow {
+                    label: "Audio Stream:";
+                    FCombo {
+                        model: AppState.map_audio_streams;
+                        current-index <=> AppState.map_audio_idx;
+                        selected(_) => { AppState.config_changed(); }
+                    }
+                }
+                FFormRow {
+                    label: "Subtitle Stream:";
+                    FCombo {
+                        model: AppState.map_sub_streams;
+                        current-index <=> AppState.map_sub_idx;
+                        selected(_) => { AppState.config_changed(); }
+                    }
+                }
+            }
+        }
+
+        FGroup {
+            title: "MUXING & FILE BEHAVIOR";
+            FFormRow {
+                label: "Overwrite Rule:";
+                FCombo {
+                    model: AppState.overwrite_labels;
+                    current-index <=> AppState.overwrite_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "";
+                FCheck {
+                    text: "Move MOOV atom to front for web streaming (-movflags +faststart, MP4/MOV)";
+                    checked <=> AppState.faststart;
+                    toggled(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "";
+                FCheck {
+                    text: "Preserve Chapters";
+                    checked <=> AppState.copy_chapters;
+                    toggled(_) => { AppState.config_changed(); }
+                }
+            }
+        }
+
+        FGroup {
+            title: "METADATA TAGS";
+            FFormRow {
+                label: "";
+                FCheck {
+                    text: "Strip existing file metadata (-map_metadata -1)";
+                    checked <=> AppState.strip_metadata;
+                    toggled(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "Title:";
+                FInput { text <=> AppState.meta_title; placeholder: "Optional title tag"; edited(_) => { AppState.config_changed(); } }
+            }
+            FFormRow {
+                label: "Artist:";
+                FInput { text <=> AppState.meta_artist; placeholder: "Optional artist / author tag"; edited(_) => { AppState.config_changed(); } }
+            }
+            FFormRow {
+                label: "Comment:";
+                FInput { text <=> AppState.meta_comment; placeholder: "Optional comment tag"; edited(_) => { AppState.config_changed(); } }
+            }
+        }
+    }
+}
+
+export component AdvancedTabView inherits ScrollView {
+    content-width: self.visible-width;
+    content-height: advcol.preferred-height;
+
+    advcol := VerticalLayout {
+        width: parent.visible-width;
+        padding: 16px;
+        spacing: 12px;
+
+        FGroup {
+            title: "HARDWARE ACCELERATION & THREADING";
+            FFormRow {
+                label: "Hardware Decode:";
+                FCombo {
+                    model: AppState.hwaccel_labels;
+                    current-index <=> AppState.hwaccel_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "Worker Threads:";
+                FSpin {
+                    minimum: 0;
+                    maximum: 128;
+                    special-zero-text: "Auto (0)";
+                    value <=> AppState.threads;
+                    value-changed(_) => { AppState.config_changed(); }
+                }
+            }
+        }
+
+        FGroup {
+            title: "CONSOLE OUTPUT";
+            FFormRow {
+                label: "";
+                FCheck {
+                    text: "Suppress FFmpeg startup banner (-hide_banner)";
+                    checked <=> AppState.hide_banner;
+                    toggled(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "Log Level:";
+                FCombo {
+                    model: AppState.loglevel_labels;
+                    current-index <=> AppState.loglevel_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+        }
+
+        FGroup {
+            title: "CUSTOM EXTRA FLAGS";
+            FFormRow {
+                label: "Extra Input Flags:";
+                FInput {
+                    text <=> AppState.extra_input_flags;
+                    placeholder: "e.g. -analyzeduration 100M -probesize 100M (before -i)";
+                    edited(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "Extra Output Flags:";
+                FInput {
+                    text <=> AppState.extra_output_flags;
+                    placeholder: "e.g. -shortest -avoid_negative_ts make_zero";
+                    edited(_) => { AppState.config_changed(); }
+                }
+            }
+            FFormRow {
+                label: "";
+                Text {
+                    text: "Custom flags are split cleanly and appended in their respective positions.";
+                    font-size: 11px;
+                    color: Theme.text_muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

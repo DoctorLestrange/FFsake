@@ -1,0 +1,274 @@
+export global AppState {
+    // --- Top bar / Profiles / Theme ---
+    in-out property <[string]> profile_names: [];
+    in-out property <int> selected_profile_idx: 0;
+    in-out property <bool> can_delete_profile: false;
+    in-out property <int> active_tab: 0;
+
+    // --- Input / Probe / Output ---
+    in-out property <bool> drag_over: false;
+    in-out property <string> input_path: "";
+    in-out property <string> input_file_name: "Drop video or audio file here";
+    in-out property <string> input_file_dir: "or click to browse local media";
+    in-out property <[string]> recent_files: [];
+    in-out property <string> probe_status: "No file analyzed yet.";
+    in-out property <bool> probe_is_error: false;
+    in-out property <bool> probe_has_data: false;
+    in-out property <string> probe_format: "-";
+    in-out property <string> probe_duration: "-";
+    in-out property <string> probe_size: "-";
+    in-out property <string> probe_bitrate: "-";
+    in-out property <string> probe_chapters: "-";
+    in-out property <[string]> probe_streams: [];
+    in-out property <[string]> container_labels: [];
+    in-out property <int> container_idx: 0;
+    in-out property <string> output_path: "output.mp4";
+
+    // --- Video Tab ---
+    in-out property <int> video_mode_idx: 0; // 0=encode, 1=copy, 2=none
+    in-out property <[string]> video_codec_labels: [];
+    in-out property <int> video_codec_idx: 0;
+    in-out property <[string]> video_rc_labels: [];
+    in-out property <int> video_rc_idx: 0;
+    in-out property <bool> video_rc_enabled: true;
+    in-out property <bool> video_show_crf: true;
+    in-out property <string> video_crf_label: "Quality (CRF):";
+    in-out property <int> video_crf_min: 0;
+    in-out property <int> video_crf_max: 51;
+    in-out property <int> video_crf: 20;
+    in-out property <bool> video_show_bitrate: false;
+    in-out property <int> video_bitrate_kbps: 5000;
+    in-out property <bool> video_show_vbv: true;
+    in-out property <int> video_maxrate_kbps: 0;
+    in-out property <int> video_bufsize_kbps: 0;
+    in-out property <bool> video_show_twopass: false;
+    in-out property <bool> video_twopass_enabled: true;
+    in-out property <bool> video_twopass: false;
+
+    in-out property <[string]> video_preset_labels: [];
+    in-out property <int> video_preset_idx: 0;
+    in-out property <bool> video_preset_enabled: true;
+    in-out property <[string]> video_tune_labels: [];
+    in-out property <int> video_tune_idx: 0;
+    in-out property <bool> video_tune_enabled: true;
+    in-out property <[string]> video_profile_labels: [];
+    in-out property <int> video_profile_idx: 0;
+    in-out property <bool> video_profile_enabled: true;
+    in-out property <[string]> video_level_labels: [];
+    in-out property <int> video_level_idx: 0;
+    in-out property <bool> video_level_enabled: true;
+    in-out property <[string]> video_pixfmt_labels: [];
+    in-out property <int> video_pixfmt_idx: 0;
+    in-out property <bool> video_pixfmt_enabled: true;
+    in-out property <[string]> video_fps_presets: [
+        "Source (unchanged)", "23.976 fps (Film)", "24 fps", "25 fps (PAL)",
+        "29.97 fps (NTSC)", "30 fps", "50 fps", "60 fps", "15 fps (GIF / Low)", "Custom..."
+    ];
+    in-out property <int> video_fps_idx: 0;
+    in-out property <string> video_fps_custom: "";
+    in-out property <int> video_gop: 0;
+    in-out property <bool> video_show_hvc1: false;
+    in-out property <bool> video_hvc1: true;
+
+    // --- Intelligent Resolution & Scaling ---
+    in-out property <[string]> scale_preset_labels: [
+        "Source (Original — no scaling)",
+        "4K UHD (2160p)",
+        "1440p QHD",
+        "1080p Full HD",
+        "720p HD",
+        "480p SD",
+        "360p",
+        "Custom Dimensions..."
+    ];
+    in-out property <int> scale_preset_idx: 0;
+    in-out property <bool> scale_show_details: false;
+    in-out property <int> scale_w: 1920;
+    in-out property <int> scale_h: 1080;
+    in-out property <bool> scale_lock_ar: true;
+    in-out property <string> scale_driver_badge: "FFmpeg: -2:1080";
+    in-out property <[string]> scale_policy_labels: [
+        "Allow Downscale & Upscale",
+        "Downscale Only (never upscale)",
+        "Upscale Only (never downscale)"
+    ];
+    in-out property <int> scale_policy_idx: 0;
+    in-out property <[string]> scale_algo_labels: [
+        "Lanczos (sharp — recommended)",
+        "Bicubic (balanced)",
+        "Spline (natural detail)",
+        "Bilinear (fast)",
+        "Area (clean downscale)",
+        "Nearest Neighbor (pixel art)"
+    ];
+    in-out property <int> scale_algo_idx: 0;
+    in-out property <string> scale_summary: "";
+
+    // --- Audio Tab ---
+    in-out property <int> audio_mode_idx: 0; // 0=encode, 1=copy, 2=none
+    in-out property <[string]> audio_codec_labels: [];
+    in-out property <int> audio_codec_idx: 0;
+    in-out property <[string]> audio_rc_labels: ["Target Bitrate (CBR / ABR)", "Variable Quality (VBR -q:a)"];
+    in-out property <int> audio_rc_idx: 0;
+    in-out property <bool> audio_show_rc: true;
+    in-out property <bool> audio_rc_enabled: true;
+    in-out property <bool> audio_show_bitrate: true;
+    in-out property <[string]> audio_bitrate_labels: [];
+    in-out property <int> audio_bitrate_idx: 4;
+    in-out property <bool> audio_show_vbr: false;
+    in-out property <int> audio_vbr_min: 0;
+    in-out property <int> audio_vbr_max: 10;
+    in-out property <int> audio_vbr: 4;
+    in-out property <[string]> audio_samplerate_labels: [
+        "Source (unchanged)", "44100 Hz (44.1 kHz)", "48000 Hz (48 kHz)", "96000 Hz (96 kHz)"
+    ];
+    in-out property <int> audio_samplerate_idx: 0;
+    in-out property <[string]> audio_channels_labels: [
+        "Source (unchanged)", "Mono (1 ch)", "Stereo (2 ch)", "Surround 5.1 (6 ch)"
+    ];
+    in-out property <int> audio_channels_idx: 0;
+    in-out property <int> audio_volume_tenths: 0; // -240..240 => -24.0..24.0 dB
+    in-out property <bool> audio_loudnorm: false;
+
+    // --- Filters & Subtitles Tab ---
+    in-out property <[string]> deinterlace_labels: ["None", "YADIF (classic deinterlace)", "BWDIF (higher quality)"];
+    in-out property <int> deinterlace_idx: 0;
+    in-out property <[string]> rotate_labels: ["None", "90° Clockwise", "90° Counter-Clockwise", "180°"];
+    in-out property <int> rotate_idx: 0;
+    in-out property <bool> hflip: false;
+    in-out property <bool> vflip: false;
+    in-out property <bool> crop_enabled: false;
+    in-out property <string> crop_w: "";
+    in-out property <string> crop_h: "";
+    in-out property <string> crop_x: "";
+    in-out property <string> crop_y: "";
+    in-out property <[string]> denoise_labels: ["None", "Light (hqdn3d)", "Medium (hqdn3d)", "Strong (hqdn3d)"];
+    in-out property <int> denoise_idx: 0;
+    in-out property <bool> sharpen: false;
+    in-out property <bool> eq_enabled: false;
+    in-out property <int> eq_brightness_hundredths: 0; // -100..100
+    in-out property <int> eq_contrast_hundredths: 100; // 0..300
+    in-out property <int> eq_saturation_hundredths: 100; // 0..300
+    in-out property <[string]> sub_mode_labels: [
+        "Copy Subtitle Streams (-c:s copy)",
+        "Convert to MP4/MOV Text (-c:s mov_text)",
+        "Drop Subtitles (-sn)",
+        "Burn In External Subtitles (-vf subtitles=...)"
+    ];
+    in-out property <int> sub_mode_idx: 1;
+    in-out property <string> sub_burn_path: "";
+
+    // --- Trim & Mux Tab ---
+    in-out property <bool> trim_enabled: false;
+    in-out property <string> trim_start: "";
+    in-out property <string> trim_end: "";
+    in-out property <bool> can_fill_duration: false;
+    in-out property <[string]> seek_mode_labels: [
+        "Fast Keyframe Seek (-ss before -i, -t duration)",
+        "Frame-Accurate Seek (-ss / -to after -i)"
+    ];
+    in-out property <int> seek_mode_idx: 0;
+    in-out property <[string]> map_mode_labels: [
+        "Default (best video + audio + subtitle)",
+        "Map All Streams (-map 0)",
+        "Select Specific Streams..."
+    ];
+    in-out property <int> map_mode_idx: 0;
+    in-out property <[string]> map_video_streams: ["0:v:0 (First video stream)"];
+    in-out property <int> map_video_idx: 0;
+    in-out property <[string]> map_audio_streams: ["None", "0:a:0 (First audio stream)"];
+    in-out property <int> map_audio_idx: 1;
+    in-out property <[string]> map_sub_streams: ["None", "0:s:0 (First subtitle stream)"];
+    in-out property <int> map_sub_idx: 0;
+    in-out property <[string]> overwrite_labels: ["Overwrite Existing File (-y)", "Never Overwrite (-n)", "Prompt Before Overwriting"];
+    in-out property <int> overwrite_idx: 0;
+    in-out property <bool> faststart: true;
+    in-out property <bool> copy_chapters: true;
+    in-out property <bool> strip_metadata: false;
+    in-out property <string> meta_title: "";
+    in-out property <string> meta_artist: "";
+    in-out property <string> meta_comment: "";
+
+    // --- Advanced Tab ---
+    in-out property <[string]> hwaccel_labels: [
+        "Disabled (CPU decoding)", "Auto (-hwaccel auto)", "NVIDIA CUDA (-hwaccel cuda)",
+        "Windows D3D11VA (-hwaccel d3d11va)", "Windows DXVA2 (-hwaccel dxva2)",
+        "Intel Quick Sync (-hwaccel qsv)", "Linux VAAPI (-hwaccel vaapi)",
+        "macOS VideoToolbox (-hwaccel videotoolbox)"
+    ];
+    in-out property <int> hwaccel_idx: 0;
+    in-out property <int> threads: 0;
+    in-out property <bool> hide_banner: true;
+    in-out property <[string]> loglevel_labels: ["info (standard)", "warning (cleaner)", "error (errors only)", "quiet (silent)", "verbose", "debug"];
+    in-out property <int> loglevel_idx: 0;
+    in-out property <string> extra_input_flags: "";
+    in-out property <string> extra_output_flags: "";
+
+    // --- Command Dock ---
+    in-out property <bool> banner_visible: false;
+    in-out property <string> banner_text: "";
+    in-out property <int> banner_level: 0; // 0=info, 1=warning, 2=error
+    in-out property <[string]> shell_labels: ["PowerShell", "CMD", "Bash / Zsh"];
+    in-out property <int> shell_idx: 0;
+    in-out property <bool> multiline_command: true;
+    in-out property <string> generated_command: "";
+    in-out property <bool> command_actions_enabled: true;
+    in-out property <string> copy_button_text: "Copy Command";
+
+    // --- Modal Dialogs ---
+    in-out property <int> modal_kind: 0; // 0=none, 1=save_profile, 2=settings, 3=confirm_delete_profile, 4=confirm_restore_all
+    in-out property <string> dlg_prof_name: "";
+    in-out property <string> dlg_prof_desc: "";
+    in-out property <string> dlg_prof_error: "";
+    in-out property <string> dlg_ffmpeg_path: "ffmpeg";
+    in-out property <string> dlg_ffprobe_path: "ffprobe";
+    in-out property <string> dlg_verify_status: "Click Verify to check versions.";
+    in-out property <int> dlg_theme_idx: 0;
+    in-out property <int> dlg_shell_idx: 0;
+    in-out property <bool> dlg_multiline: true;
+    in-out property <string> dlg_suffix: "_encoded";
+
+    // --- Callbacks ---
+    callback browse_input();
+    callback pick_recent_file(int);
+    callback reprobe_input();
+    callback input_text_edited(string);
+    callback input_text_accepted(string);
+    callback browse_output();
+    callback output_text_edited(string);
+    callback container_changed(int);
+
+    callback profile_selected(int);
+    callback open_save_profile();
+    callback confirm_save_profile();
+    callback request_delete_profile();
+    callback confirm_delete_profile();
+    callback reset_encoding_defaults();
+    callback reload_current_profile();
+    callback request_restore_all();
+    callback confirm_restore_all();
+    callback toggle_theme();
+    callback open_settings();
+    callback browse_ffmpeg_exe();
+    callback browse_ffprobe_exe();
+    callback verify_binaries();
+    callback save_settings();
+
+    callback video_codec_changed(int);
+    callback video_rc_changed(int);
+    callback scale_preset_changed(int);
+    callback scale_w_changed(int);
+    callback scale_h_changed(int);
+    callback scale_lock_ar_toggled(bool);
+    callback audio_codec_changed(int);
+    callback audio_rc_changed(int);
+    callback browse_subtitle_file();
+    callback fill_trim_duration();
+
+    callback config_changed();
+    callback probe_ready();
+    callback shell_changed(int);
+    callback multiline_changed(bool);
+    callback copy_command();
+    callback export_script();
+}

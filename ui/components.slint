@@ -1,0 +1,689 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component FButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> ghost: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 32px;
+    border-radius: 6px;
+    border-width: (ghost && !ta.has-hover) ? 0px : 1px;
+    border-color: !enabled ? Theme.border
+        : primary ? (ta.has-hover ? Theme.accent_hover : Theme.accent)
+        : (ta.has-hover ? Theme.border_strong : Theme.border);
+    background: !enabled ? Theme.bg_window
+        : primary ? (ta.pressed ? Theme.accent_pressed : ta.has-hover ? Theme.accent_hover : Theme.accent)
+        : ghost ? (ta.pressed ? Theme.bg_button_pressed : ta.has-hover ? Theme.bg_button : transparent)
+        : (ta.pressed ? Theme.bg_button_pressed : ta.has-hover ? Theme.bg_button_hover : Theme.bg_button);
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+        Text {
+            text: root.text;
+            font-size: 12.5px;
+            font-weight: root.primary ? 650 : 500;
+            color: !root.enabled ? Theme.text_muted
+                : root.primary ? Theme.accent_text
+                : root.ghost ? (ta.has-hover ? Theme.text_primary : Theme.text_secondary)
+                : Theme.text_primary;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+export component FCard inherits Rectangle {
+    in property <string> title: "";
+    background: Theme.bg_surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: 10px;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        if root.title != "" : Text {
+            text: root.title;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.6px;
+            color: Theme.text_secondary;
+        }
+        @children
+    }
+}
+
+export component FGroup inherits Rectangle {
+    in property <string> title: "";
+    background: Theme.bg_elevated;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: 8px;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        if root.title != "" : Text {
+            text: root.title;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            color: Theme.text_secondary;
+        }
+        @children
+    }
+}
+
+export component FBadge inherits Rectangle {
+    in property <string> text;
+    background: Theme.badge_bg;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: 5px;
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        Text {
+            text: root.text;
+            font-size: 12px;
+            color: Theme.text_primary;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component FSegmented inherits HorizontalLayout {
+    in property <[string]> options;
+    in-out property <int> current-index: 0;
+    in property <bool> enabled: true;
+    callback selected(int);
+
+    spacing: 6px;
+    for opt[idx] in root.options : Rectangle {
+        horizontal-stretch: 1;
+        height: 32px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: idx == root.current-index ? Theme.accent : Theme.border;
+        background: idx == root.current-index ? Theme.accent_subtle
+            : (seg-ta.has-hover && root.enabled ? Theme.bg_button_hover : Theme.bg_input);
+
+        seg-ta := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => {
+                root.current-index = idx;
+                root.selected(idx);
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            Text {
+                text: opt;
+                font-size: 12.5px;
+                font-weight: idx == root.current-index ? 650 : 500;
+                color: !root.enabled ? Theme.text_muted
+                    : idx == root.current-index ? Theme.accent
+                    : Theme.text_secondary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+export component FCheck inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <string> text: "";
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    min-height: 26px;
+    background: transparent;
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 17px;
+                height: 17px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: !root.enabled ? Theme.border
+                    : root.checked ? Theme.accent
+                    : (ta.has-hover ? Theme.accent : Theme.border_strong);
+                background: !root.enabled ? Theme.bg_window
+                    : root.checked ? Theme.accent
+                    : Theme.bg_input;
+
+                if root.checked : Path {
+                    width: 17px;
+                    height: 17px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    stroke: Theme.accent_text;
+                    stroke-width: 2.2px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    MoveTo { x: 3.5; y: 8.5; }
+                    LineTo { x: 6.5; y: 11.5; }
+                    LineTo { x: 12.5; y: 4.5; }
+                }
+            }
+        }
+        if root.text != "" : Text {
+            text: root.text;
+            font-size: 12.5px;
+            color: root.enabled ? Theme.text_primary : Theme.text_muted;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+export component FInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <bool> enabled: true;
+    callback edited(string);
+    callback accepted(string);
+
+    height: 32px;
+    min-width: 80px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: !root.enabled ? Theme.border : ti.has-focus ? Theme.accent : Theme.border;
+    background: !root.enabled ? Theme.bg_window : Theme.bg_input;
+    clip: true;
+
+    if root.text == "" && root.placeholder != "" : Text {
+        x: 10px;
+        width: max(0px, parent.width - 20px);
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.text_muted;
+        font-size: 12.5px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    ti := TextInput {
+        x: 10px;
+        width: max(0px, parent.width - 20px);
+        height: parent.height;
+        text <=> root.text;
+        enabled: root.enabled;
+        color: root.enabled ? Theme.text_primary : Theme.text_muted;
+        font-size: 12.5px;
+        vertical-alignment: center;
+        single-line: true;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.accent_text;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+    }
+}
+
+export component FSpin inherits Rectangle {
+    in-out property <int> value: 0;
+    in property <int> minimum: 0;
+    in property <int> maximum: 1000;
+    in property <int> step: 1;
+    in property <string> suffix: "";
+    in property <string> special-zero-text: "";
+    in property <bool> enabled: true;
+    callback value-changed(int);
+
+    property <string> draft_text: root.value;
+
+    changed value => {
+        if !input.has-focus {
+            root.draft_text = root.value;
+        }
+    }
+
+    function commit_draft() {
+        if root.draft_text == "" || root.draft_text == "-" {
+            root.draft_text = root.value;
+            return;
+        }
+        let parsed = root.draft_text.to-float();
+        let clamped = clamp(Math.round(parsed), root.minimum, root.maximum);
+        root.draft_text = clamped;
+        if clamped != root.value {
+            root.value = clamped;
+            root.value-changed(clamped);
+        }
+    }
+
+    height: 32px;
+    min-width: 112px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: !root.enabled ? Theme.border : input.has-focus ? Theme.accent : Theme.border;
+    background: !root.enabled ? Theme.bg_window : Theme.bg_input;
+
+    HorizontalLayout {
+        spacing: 0px;
+        Rectangle {
+            width: 28px;
+            background: minus-ta.pressed && root.enabled ? Theme.bg_button_pressed
+                : minus-ta.has-hover && root.enabled ? Theme.bg_button_hover : transparent;
+            border-top-left-radius: 5px;
+            border-bottom-left-radius: 5px;
+            minus-ta := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+                clicked => {
+                    let next = max(root.minimum, root.value - root.step);
+                    root.value = next;
+                    root.draft_text = next;
+                    root.value-changed(next);
+                }
+            }
+            Text {
+                text: "−";
+                font-size: 14px;
+                color: root.enabled ? Theme.text_secondary : Theme.text_muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle { width: 1px; background: Theme.border; }
+        Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+
+            if root.special-zero-text != "" && root.value == 0 && !input.has-focus : Text {
+                text: root.special-zero-text;
+                color: Theme.text_secondary;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                width: parent.width;
+                height: parent.height;
+            }
+
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 3px;
+                input := TextInput {
+                    horizontal-stretch: 1;
+                    text <=> root.draft_text;
+                    input-type: number;
+                    enabled: root.enabled;
+                    color: (root.special-zero-text != "" && root.value == 0 && !self.has-focus) ? transparent
+                        : root.enabled ? Theme.text_primary : Theme.text_muted;
+                    font-size: 12.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    single-line: true;
+                    changed has-focus => {
+                        if self.has-focus {
+                            root.draft_text = root.value;
+                        } else {
+                            root.commit_draft();
+                        }
+                    }
+                    accepted => {
+                        root.commit_draft();
+                    }
+                }
+                if root.suffix != "" && !(root.special-zero-text != "" && root.value == 0 && !input.has-focus) : Text {
+                    text: root.suffix;
+                    font-size: 11px;
+                    color: Theme.text_muted;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.border; }
+        Rectangle {
+            width: 28px;
+            background: plus-ta.pressed && root.enabled ? Theme.bg_button_pressed
+                : plus-ta.has-hover && root.enabled ? Theme.bg_button_hover : transparent;
+            border-top-right-radius: 5px;
+            border-bottom-right-radius: 5px;
+            plus-ta := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+                clicked => {
+                    let next = min(root.maximum, root.value + root.step);
+                    root.value = next;
+                    root.draft_text = next;
+                    root.value-changed(next);
+                }
+            }
+            Text {
+                text: "+";
+                font-size: 14px;
+                color: root.enabled ? Theme.text_secondary : Theme.text_muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component FScaleSpin inherits Rectangle {
+    in-out property <int> raw-value: 0;
+    in property <int> minimum: -100;
+    in property <int> maximum: 100;
+    in property <int> step: 5;
+    in property <int> divisor: 10;
+    in property <string> suffix: "";
+    in property <bool> enabled: true;
+    callback value-changed(int);
+
+    height: 32px;
+    min-width: 118px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: !root.enabled ? Theme.bg_window : Theme.bg_input;
+
+    HorizontalLayout {
+        Rectangle {
+            width: 28px;
+            background: m-ta.pressed && root.enabled ? Theme.bg_button_pressed
+                : m-ta.has-hover && root.enabled ? Theme.bg_button_hover : transparent;
+            border-top-left-radius: 5px;
+            border-bottom-left-radius: 5px;
+            m-ta := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+                clicked => {
+                    let next = max(root.minimum, root.raw-value - root.step);
+                    if next != root.raw-value {
+                        root.raw-value = next;
+                        root.value-changed(next);
+                    }
+                }
+            }
+            Text {
+                text: "−";
+                font-size: 14px;
+                color: root.enabled ? Theme.text_secondary : Theme.text_muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle { width: 1px; background: Theme.border; }
+        Text {
+            horizontal-stretch: 1;
+            text: root.divisor == 100
+                ? (root.raw-value < 0 ? "-" : "")
+                    + Math.floor(Math.abs(root.raw-value) / 100)
+                    + "."
+                    + (Math.mod(Math.abs(root.raw-value), 100) < 10 ? "0" : "")
+                    + Math.mod(Math.abs(root.raw-value), 100)
+                    + root.suffix
+                : (root.raw-value < 0 ? "-" : "")
+                    + Math.floor(Math.abs(root.raw-value) / 10)
+                    + "."
+                    + Math.mod(Math.abs(root.raw-value), 10)
+                    + root.suffix;
+            font-size: 12.5px;
+            color: root.enabled ? Theme.text_primary : Theme.text_muted;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Rectangle { width: 1px; background: Theme.border; }
+        Rectangle {
+            width: 28px;
+            background: p-ta.pressed && root.enabled ? Theme.bg_button_pressed
+                : p-ta.has-hover && root.enabled ? Theme.bg_button_hover : transparent;
+            border-top-right-radius: 5px;
+            border-bottom-right-radius: 5px;
+            p-ta := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+                clicked => {
+                    let next = min(root.maximum, root.raw-value + root.step);
+                    if next != root.raw-value {
+                        root.raw-value = next;
+                        root.value-changed(next);
+                    }
+                }
+            }
+            Text {
+                text: "+";
+                font-size: 14px;
+                color: root.enabled ? Theme.text_secondary : Theme.text_muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component FSlider inherits Rectangle {
+    in-out property <int> value: 20;
+    in property <int> minimum: 0;
+    in property <int> maximum: 51;
+    in property <bool> enabled: true;
+    callback value-changed(int);
+
+    height: 26px;
+    min-width: 100px;
+    background: transparent;
+
+    property <float> ratio: root.maximum > root.minimum
+        ? clamp((root.value - root.minimum) / (root.maximum - root.minimum), 0.0, 1.0)
+        : 0.0;
+
+    track := Rectangle {
+        x: 7px;
+        y: (parent.height - self.height) / 2;
+        width: max(1px, parent.width - 14px);
+        height: 5px;
+        border-radius: 3px;
+        background: Theme.bg_input;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width * root.ratio;
+            height: parent.height;
+            border-radius: 3px;
+            background: root.enabled ? Theme.accent : Theme.text_muted;
+        }
+    }
+
+    handle := Rectangle {
+        x: track.x + track.width * root.ratio - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        width: 15px;
+        height: 15px;
+        border-radius: 8px;
+        background: Theme.text_primary;
+        border-width: 2px;
+        border-color: root.enabled ? Theme.accent : Theme.text_muted;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        function update-from-x(mx: length) {
+            if root.maximum > root.minimum && track.width > 0px {
+                let r = clamp((mx - track.x) / track.width, 0.0, 1.0);
+                let next = root.minimum + Math.round(r * (root.maximum - root.minimum));
+                if next != root.value {
+                    root.value = next;
+                    root.value-changed(next);
+                }
+            }
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                self.update-from-x(self.mouse-x);
+            }
+        }
+        moved => {
+            if self.pressed {
+                self.update-from-x(self.mouse-x);
+            }
+        }
+    }
+}
+
+export component FCombo inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index: 0;
+    in property <bool> enabled: true;
+    callback selected(int);
+
+    height: 32px;
+    min-width: 90px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: !root.enabled ? Theme.border : ta.has-hover ? Theme.border_strong : Theme.border;
+    background: !root.enabled ? Theme.bg_window : ta.has-hover ? Theme.bg_button_hover : Theme.bg_input;
+
+    ta := TouchArea {
+        enabled: root.enabled && root.model.length > 0;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { popup.show(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 9px;
+        spacing: 6px;
+        Text {
+            horizontal-stretch: 1;
+            text: (root.current-index >= 0 && root.current-index < root.model.length)
+                ? root.model[root.current-index]
+                : "";
+            font-size: 12.5px;
+            color: root.enabled ? Theme.text_primary : Theme.text_muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 10px;
+                height: 6px;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 10;
+                viewbox-height: 6;
+                fill: root.enabled ? Theme.text_secondary : Theme.text_muted;
+                MoveTo { x: 1; y: 1; }
+                LineTo { x: 9; y: 1; }
+                LineTo { x: 5; y: 5.5; }
+                Close {}
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 3px;
+        width: max(root.width, 220px);
+        height: min(260px, max(40px, root.model.length * 30px + 10px));
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: Theme.bg_elevated;
+            border-width: 1px;
+            border-color: Theme.border_strong;
+            border-radius: 7px;
+
+            ScrollView {
+                x: 4px;
+                y: 4px;
+                width: parent.width - 8px;
+                height: parent.height - 8px;
+                content-width: self.visible-width;
+                content-height: root.model.length * 30px;
+
+                VerticalLayout {
+                    width: parent.visible-width;
+                    spacing: 0px;
+                    for item[idx] in root.model : Rectangle {
+                        height: 30px;
+                        border-radius: 5px;
+                        background: idx == root.current-index ? Theme.accent
+                            : item-ta.has-hover ? Theme.bg_button_hover : transparent;
+                        item-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.current-index = idx;
+                                popup.close();
+                                root.selected(idx);
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 9px;
+                            Text {
+                                text: item;
+                                font-size: 12.5px;
+                                font-weight: idx == root.current-index ? 650 : 400;
+                                color: idx == root.current-index ? Theme.accent_text : Theme.text_primary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component FFormRow inherits HorizontalLayout {
+    in property <string> label: "";
+    in property <length> label-width: 130px;
+    spacing: 12px;
+    Text {
+        width: root.label-width;
+        text: root.label;
+        font-size: 12.5px;
+        color: Theme.text_secondary;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 6px;
+        @children
+    }
+}

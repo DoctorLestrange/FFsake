@@ -1,0 +1,237 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { AppState } from "state.slint";
+import { FBadge, FButton, FCard, FCombo, FInput } from "components.slint";
+
+component MetaRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: 8px;
+    Text {
+        width: 70px;
+        text: root.label;
+        font-size: 12px;
+        color: Theme.text_secondary;
+        vertical-alignment: center;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.value;
+        font-size: 12px;
+        color: Theme.text_primary;
+        wrap: word-wrap;
+        vertical-alignment: center;
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    background: transparent;
+    clip: true;
+
+    ScrollView {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        content-width: self.visible-width;
+        content-height: sb-col.preferred-height;
+
+        sb-col := VerticalLayout {
+            width: parent.visible-width;
+            padding-right: 6px;
+            spacing: 10px;
+
+            // --- Input Source ---
+            FCard {
+                title: "INPUT SOURCE";
+
+                Rectangle {
+                    height: 80px;
+                    border-radius: 8px;
+                    border-width: 1.5px;
+                    background: AppState.drag_over ? Theme.accent_subtle : Theme.bg_input;
+                    border-color: AppState.drag_over ? Theme.accent : Theme.border_strong;
+                    clip: true;
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppState.browse_input(); }
+                    }
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 4px;
+                        alignment: center;
+                        Text {
+                            text: AppState.input_file_name;
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Theme.text_primary;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: AppState.input_file_dir;
+                            font-size: 11px;
+                            color: Theme.text_muted;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    FButton {
+                        horizontal-stretch: 1;
+                        text: "Browse...";
+                        clicked => { AppState.browse_input(); }
+                    }
+                    FButton {
+                        horizontal-stretch: 1;
+                        text: "Recent";
+                        clicked => { recent-popup.show(); }
+                    }
+                    FButton {
+                        horizontal-stretch: 1;
+                        text: "Re-probe";
+                        clicked => { AppState.reprobe_input(); }
+                    }
+                }
+
+                recent-popup := PopupWindow {
+                    x: 14px;
+                    y: 162px;
+                    width: 280px;
+                    height: min(240px, max(40px, max(1, AppState.recent_files.length) * 30px + 10px));
+
+                    Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        background: Theme.bg_elevated;
+                        border-width: 1px;
+                        border-color: Theme.border_strong;
+                        border-radius: 7px;
+
+                        ScrollView {
+                            x: 4px;
+                            y: 4px;
+                            width: parent.width - 8px;
+                            height: parent.height - 8px;
+                            content-width: self.visible-width;
+                            content-height: max(1, AppState.recent_files.length) * 30px;
+
+                            VerticalLayout {
+                                width: parent.visible-width;
+                                if AppState.recent_files.length == 0 : Rectangle {
+                                    height: 30px;
+                                    Text {
+                                        x: 10px;
+                                        text: "No recent files";
+                                        font-size: 12px;
+                                        color: Theme.text_muted;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                for item[idx] in AppState.recent_files : Rectangle {
+                                    height: 30px;
+                                    border-radius: 5px;
+                                    background: r-ta.has-hover ? Theme.bg_button_hover : transparent;
+                                    r-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            recent-popup.close();
+                                            AppState.pick_recent_file(idx);
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        Text {
+                                            text: item;
+                                            font-size: 12px;
+                                            color: Theme.text_primary;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                FInput {
+                    text <=> AppState.input_path;
+                    placeholder: "Path to input media file...";
+                    edited(t) => { AppState.input_text_edited(t); }
+                    accepted(t) => { AppState.input_text_accepted(t); }
+                }
+            }
+
+            // --- FFprobe Media Inspector ---
+            FCard {
+                title: "FFPROBE INSPECTOR";
+
+                Text {
+                    text: AppState.probe_status;
+                    font-size: 12px;
+                    color: AppState.probe_is_error ? Theme.error : Theme.text_secondary;
+                    wrap: word-wrap;
+                }
+
+                if AppState.probe_has_data : VerticalLayout {
+                    spacing: 4px;
+                    MetaRow { label: "Container:"; value: AppState.probe_format; }
+                    MetaRow { label: "Duration:"; value: AppState.probe_duration; }
+                    MetaRow { label: "File Size:"; value: AppState.probe_size; }
+                    MetaRow { label: "Bitrate:"; value: AppState.probe_bitrate; }
+                    MetaRow { label: "Chapters:"; value: AppState.probe_chapters; }
+                }
+
+                if AppState.probe_streams.length > 0 : VerticalLayout {
+                    spacing: 5px;
+                    for st in AppState.probe_streams : FBadge {
+                        text: st;
+                    }
+                }
+            }
+
+            // --- Output Target ---
+            FCard {
+                title: "OUTPUT TARGET";
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        width: 56px;
+                        text: "Format:";
+                        font-size: 12.5px;
+                        color: Theme.text_secondary;
+                        vertical-alignment: center;
+                    }
+                    FCombo {
+                        horizontal-stretch: 1;
+                        model: AppState.container_labels;
+                        current-index <=> AppState.container_idx;
+                        selected(idx) => { AppState.container_changed(idx); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    FInput {
+                        horizontal-stretch: 1;
+                        text <=> AppState.output_path;
+                        placeholder: "Output file path...";
+                        edited(_) => { AppState.config_changed(); }
+                    }
+                    FButton {
+                        text: "Save As...";
+                        clicked => { AppState.browse_output(); }
+                    }
+                }
+            }
+        }
+    }
+}

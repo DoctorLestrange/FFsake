@@ -1,0 +1,29 @@
+export global Theme {
+    in-out property <bool> dark: true;
+
+    // Pure achromatic Dark Graphite (R == G == B on all surfaces/borders/text, zero blue tint)
+    // vs. Soft Off-White light mode easy on the eyes
+    out property <color> bg_window: dark ? #171717 : #F2F0EB;
+    out property <color> bg_surface: dark ? #1E1E1E : #FAF9F5;
+    out property <color> bg_elevated: dark ? #252525 : #FFFFFF;
+    out property <color> bg_input: dark ? #131313 : #EAE7DF;
+    out property <color> bg_button: dark ? #2A2A2A : #E6E3DA;
+    out property <color> bg_button_hover: dark ? #343434 : #DCD8CE;
+    out property <color> bg_button_pressed: dark ? #3D3D3D : #CFCAC0;
+    out property <color> border: dark ? #2E2E2E : #D6D2C8;
+    out property <color> border_strong: dark ? #424242 : #BCB7AC;
+    out property <color> text_primary: dark ? #ECECEC : #23221F;
+    out property <color> text_secondary: dark ? #A3A3A3 : #5F5C55;
+    out property <color> text_muted: dark ? #737373 : #87837A;
+
+    out property <color> accent: dark ? #D98A3C : #B86B1F;
+    out property <color> accent_hover: dark ? #E69A4E : #A35D18;
+    out property <color> accent_pressed: dark ? #BF742C : #8B4E12;
+    out property <color> accent_text: dark ? #141414 : #FAF9F5;
+    out property <color> accent_subtle: dark ? #2D251C : #F2E6D8;
+    out property <color> badge_bg: dark ? #292929 : #E8E5DC;
+
+    out property <color> error: dark ? #E06C65 : #C4433B;
+    out property <color> warning: dark ? #E0A54B : #A66D14;
+    out property <color> success: dark ? #6BBF8E : #2F7D55;
+}

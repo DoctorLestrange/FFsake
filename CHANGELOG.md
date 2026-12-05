@@ -1,0 +1,16 @@
+# Changelog
+
+All notable changes to **FFsake** will be documented in this file.
+
+## [0.1.0] - 2026-12-06
+
+### Added
+- Native **Rust + Slint** desktop application for instant startup and responsive UI.
+- Drag-and-drop media inspection via `ffprobe` displaying container, duration, file size, bitrate, chapters, and per-stream details.
+- Codec-aware command builder supporting `libx264`, `libx265` (`hvc1` & 2-pass), `libsvtav1`, `libaom-av1`, `libvpx-vp9`, NVIDIA NVENC, Intel QSV, AMD AMF, Apple ProRes (`prores_ks`), FFV1, and palette-generated GIFs.
+- Intelligent **Resolution & Scaling** in the Video tab with presets (`4K`, `1440p`, `1080p`, `720p`, `480p`, `360p`), aspect-ratio preview, `Downscale Only` / `Upscale Only` policies, and selectable scaling algorithms.
+- Dedicated tabs for **Video**, **Audio** (including `loudnorm`), **Filters & Subtitles**, **Trim & Mux**, and **Advanced** flags.
+- Multi-shell command formatting (**PowerShell**, **CMD**, **Bash / Zsh**), single/multi-line toggle, clipboard copy, and script export (`.ps1`, `.bat`, `.sh`).
+- Persistent settings and custom profiles with 9 built-in presets and restore-defaults options.
+- Pure neutral **Dark Graphite** (zero blue tint) and eye-friendly **Soft Off-White** themes.
+- GitHub Actions CI and automated `v0.1.0` standalone native builds for Windows and Linux.

@@ -1,0 +1,239 @@
+import { Theme } from "theme.slint";
+import { AppState } from "state.slint";
+import { FButton, FCheck, FCombo, FFormRow, FGroup, FInput } from "components.slint";
+
+export component ModalOverlay inherits Rectangle {
+    background: #00000099;
+
+    // Absorb background clicks
+    TouchArea {}
+
+    // 1: Save Profile Dialog
+    if AppState.modal_kind == 1 : Rectangle {
+        width: 440px;
+        height: sp-col.preferred-height;
+        background: Theme.bg_surface;
+        border-width: 1px;
+        border-color: Theme.border_strong;
+        border-radius: 10px;
+
+        sp-col := VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+            Text {
+                text: "Save Encoding Profile";
+                font-size: 15px;
+                font-weight: 700;
+                color: Theme.text_primary;
+            }
+            FFormRow {
+                label-width: 108px;
+                label: "Profile Name:";
+                FInput {
+                    text <=> AppState.dlg_prof_name;
+                    placeholder: "e.g. YouTube 1440p60 HEVC";
+                }
+            }
+            FFormRow {
+                label-width: 108px;
+                label: "Description:";
+                FInput {
+                    text <=> AppState.dlg_prof_desc;
+                    placeholder: "Short description of this preset";
+                }
+            }
+            if AppState.dlg_prof_error != "" : Text {
+                text: AppState.dlg_prof_error;
+                font-size: 12px;
+                color: Theme.error;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { horizontal-stretch: 1; }
+                FButton {
+                    text: "Cancel";
+                    clicked => { AppState.modal_kind = 0; }
+                }
+                FButton {
+                    primary: true;
+                    text: "Save";
+                    clicked => { AppState.confirm_save_profile(); }
+                }
+            }
+        }
+    }
+
+    // 2: Settings Dialog
+    if AppState.modal_kind == 2 : Rectangle {
+        width: 560px;
+        height: st-col.preferred-height;
+        background: Theme.bg_surface;
+        border-width: 1px;
+        border-color: Theme.border_strong;
+        border-radius: 10px;
+
+        st-col := VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+            Text {
+                text: "FFsake Settings";
+                font-size: 15px;
+                font-weight: 700;
+                color: Theme.text_primary;
+            }
+            FGroup {
+                title: "FFMPEG & FFPROBE BINARIES";
+                FFormRow {
+                    label-width: 132px;
+                    label: "ffmpeg Executable:";
+                    HorizontalLayout {
+                        spacing: 6px;
+                        FInput { horizontal-stretch: 1; text <=> AppState.dlg_ffmpeg_path; }
+                        FButton { text: "Browse..."; clicked => { AppState.browse_ffmpeg_exe(); } }
+                    }
+                }
+                FFormRow {
+                    label-width: 132px;
+                    label: "ffprobe Executable:";
+                    HorizontalLayout {
+                        spacing: 6px;
+                        FInput { horizontal-stretch: 1; text <=> AppState.dlg_ffprobe_path; }
+                        FButton { text: "Browse..."; clicked => { AppState.browse_ffprobe_exe(); } }
+                    }
+                }
+                FFormRow {
+                    label-width: 132px;
+                    label: "Status:";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        FButton { text: "Verify Binaries"; clicked => { AppState.verify_binaries(); } }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: AppState.dlg_verify_status;
+                            font-size: 11.5px;
+                            color: Theme.text_secondary;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            FGroup {
+                title: "APPEARANCE & COMMAND DEFAULTS";
+                FFormRow {
+                    label-width: 142px;
+                    label: "Theme:";
+                    FCombo {
+                        model: ["Dark Graphite (neutral gray)", "Light (soft off-white)"];
+                        current-index <=> AppState.dlg_theme_idx;
+                    }
+                }
+                FFormRow {
+                    label-width: 142px;
+                    label: "Target Shell:";
+                    FCombo {
+                        model: ["PowerShell", "Command Prompt (CMD)", "Bash / Zsh"];
+                        current-index <=> AppState.dlg_shell_idx;
+                    }
+                }
+                FFormRow {
+                    label-width: 142px;
+                    label: "";
+                    FCheck {
+                        text: "Format generated commands across multiple lines";
+                        checked <=> AppState.dlg_multiline;
+                    }
+                }
+                FFormRow {
+                    label-width: 142px;
+                    label: "Default Output Suffix:";
+                    FInput { text <=> AppState.dlg_suffix; placeholder: "_encoded"; }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                FButton {
+                    text: "Restore All Defaults";
+                    clicked => { AppState.modal_kind = 4; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                FButton {
+                    text: "Cancel";
+                    clicked => { AppState.modal_kind = 0; }
+                }
+                FButton {
+                    primary: true;
+                    text: "Save";
+                    clicked => { AppState.save_settings(); }
+                }
+            }
+        }
+    }
+
+    // 3: Confirm Delete Profile
+    if AppState.modal_kind == 3 : Rectangle {
+        width: 420px;
+        height: cd-col.preferred-height;
+        background: Theme.bg_surface;
+        border-width: 1px;
+        border-color: Theme.border_strong;
+        border-radius: 10px;
+
+        cd-col := VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+            Text {
+                text: "Delete Custom Profile";
+                font-size: 15px;
+                font-weight: 700;
+                color: Theme.text_primary;
+            }
+            Text {
+                text: "Delete the currently selected custom profile permanently?";
+                font-size: 12.5px;
+                color: Theme.text_secondary;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { horizontal-stretch: 1; }
+                FButton { text: "Cancel"; clicked => { AppState.modal_kind = 0; } }
+                FButton { primary: true; text: "Delete"; clicked => { AppState.confirm_delete_profile(); } }
+            }
+        }
+    }
+
+    // 4: Confirm Restore All Defaults
+    if AppState.modal_kind == 4 : Rectangle {
+        width: 450px;
+        height: cr-col.preferred-height;
+        background: Theme.bg_surface;
+        border-width: 1px;
+        border-color: Theme.border_strong;
+        border-radius: 10px;
+
+        cr-col := VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+            Text {
+                text: "Restore All App Defaults";
+                font-size: 15px;
+                font-weight: 700;
+                color: Theme.text_primary;
+            }
+            Text {
+                text: "Reset theme, binary paths, shell preferences, encoding options, and remove custom saved profiles?";
+                font-size: 12.5px;
+                color: Theme.text_secondary;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { horizontal-stretch: 1; }
+                FButton { text: "Cancel"; clicked => { AppState.modal_kind = 0; } }
+                FButton { primary: true; text: "Restore Defaults"; clicked => { AppState.confirm_restore_all(); } }
+            }
+        }
+    }
+}

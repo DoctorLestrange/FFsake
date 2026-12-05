@@ -1,0 +1,397 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { AppState } from "state.slint";
+import { FButton, FCheck, FCombo, FFormRow, FGroup, FInput } from "components.slint";
+import { Sidebar } from "sidebar.slint";
+import { VideoTabView, AudioTabView, FiltersTabView, TrimMuxTabView, AdvancedTabView } from "tabs.slint";
+import { ModalOverlay } from "dialogs.slint";
+
+export { Theme, AppState }
+
+export component MainWindow inherits Window {
+    title: "FFsake — FFmpeg Command Constructor";
+    icon: @image-url("../assets/ffsake.png");
+    preferred-width: 1220px;
+    preferred-height: 780px;
+    min-width: 880px;
+    min-height: 580px;
+    background: Theme.bg_window;
+
+    in-out property <length> sidebar_width: 336px;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // --- Top Bar ---
+        Rectangle {
+            height: 54px;
+            vertical-stretch: 0;
+            background: Theme.bg_surface;
+            Rectangle {
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
+            }
+
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 8px;
+                alignment: stretch;
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 0px;
+                    Text {
+                        text: "FFsake";
+                        font-size: 16px;
+                        font-weight: 700;
+                        color: Theme.text_primary;
+                    }
+                    Text {
+                        text: "FFmpeg Studio · v0.1.0";
+                        font-size: 10.5px;
+                        color: Theme.text_muted;
+                    }
+                }
+
+                Rectangle { width: 6px; }
+
+                Text {
+                    text: "Profile:";
+                    font-size: 12px;
+                    color: Theme.text_secondary;
+                    vertical-alignment: center;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    FCombo {
+                        width: 220px;
+                        model: AppState.profile_names;
+                        current-index <=> AppState.selected_profile_idx;
+                        selected(idx) => { AppState.profile_selected(idx); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    FButton {
+                        text: "Save";
+                        clicked => { AppState.open_save_profile(); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    FButton {
+                        text: "Delete";
+                        enabled: AppState.can_delete_profile;
+                        clicked => { AppState.request_delete_profile(); }
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                VerticalLayout {
+                    alignment: center;
+                    restore-btn := FButton {
+                        text: "Restore Defaults";
+                        clicked => { restore-popup.show(); }
+                    }
+                }
+
+                restore-popup := PopupWindow {
+                    x: restore-btn.x;
+                    y: restore-btn.y + restore-btn.height + 6px;
+                    width: 250px;
+                    height: 108px;
+
+                    Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        background: Theme.bg_elevated;
+                        border-width: 1px;
+                        border-color: Theme.border_strong;
+                        border-radius: 7px;
+
+                        VerticalLayout {
+                            padding: 5px;
+                            spacing: 2px;
+                            Rectangle {
+                                height: 30px;
+                                border-radius: 5px;
+                                background: m1.has-hover ? Theme.bg_button_hover : transparent;
+                                m1 := TouchArea { mouse-cursor: pointer; clicked => { restore-popup.close(); AppState.reset_encoding_defaults(); } }
+                                Text { x: 10px; text: "Reset Encoding Options to Default"; font-size: 12px; color: Theme.text_primary; vertical-alignment: center; height: parent.height; }
+                            }
+                            Rectangle {
+                                height: 30px;
+                                border-radius: 5px;
+                                background: m2.has-hover ? Theme.bg_button_hover : transparent;
+                                m2 := TouchArea { mouse-cursor: pointer; clicked => { restore-popup.close(); AppState.reload_current_profile(); } }
+                                Text { x: 10px; text: "Reload Selected Profile"; font-size: 12px; color: Theme.text_primary; vertical-alignment: center; height: parent.height; }
+                            }
+                            Rectangle { height: 1px; background: Theme.border; }
+                            Rectangle {
+                                height: 30px;
+                                border-radius: 5px;
+                                background: m3.has-hover ? Theme.bg_button_hover : transparent;
+                                m3 := TouchArea { mouse-cursor: pointer; clicked => { restore-popup.close(); AppState.request_restore_all(); } }
+                                Text { x: 10px; text: "Restore All App Defaults..."; font-size: 12px; color: Theme.error; vertical-alignment: center; height: parent.height; }
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    FButton {
+                        text: Theme.dark ? "Dark Graphite" : "Soft Off-White";
+                        clicked => { AppState.toggle_theme(); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    FButton {
+                        text: "Settings";
+                        clicked => { AppState.open_settings(); }
+                    }
+                }
+            }
+        }
+
+        // --- Middle Workspace ---
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 200px;
+            background: transparent;
+
+            HorizontalLayout {
+                padding: 12px;
+                spacing: 8px;
+
+                Sidebar {
+                    width: root.sidebar_width;
+                }
+
+                Rectangle {
+                    width: 5px;
+                    border-radius: 3px;
+                    background: split-ta.has-hover || split-ta.pressed ? Theme.accent : transparent;
+                    split-ta := TouchArea {
+                        mouse-cursor: ew-resize;
+                        property <length> press_w: 336px;
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down {
+                                self.press_w = root.sidebar_width;
+                            }
+                        }
+                        moved => {
+                            if self.pressed {
+                                root.sidebar_width = clamp(self.press_w + (self.mouse-x - self.pressed-x), 290px, 440px);
+                            }
+                        }
+                    }
+                }
+
+                // Right Tabbed Workspace
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 8px;
+
+                    // Clean Pill Tab Bar
+                    HorizontalLayout {
+                        vertical-stretch: 0;
+                        spacing: 6px;
+                        for tab_name[idx] in ["Video", "Audio", "Filters & Subtitles", "Trim & Mux", "Advanced"] : Rectangle {
+                            height: 32px;
+                            border-radius: 7px;
+                            border-width: 1px;
+                            border-color: idx == AppState.active_tab ? Theme.accent : Theme.border;
+                            background: idx == AppState.active_tab ? Theme.accent_subtle
+                                : tab-ta.has-hover ? Theme.bg_elevated : Theme.bg_surface;
+
+                            tab-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { AppState.active_tab = idx; }
+                            }
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                Text {
+                                    text: tab_name;
+                                    font-size: 12.5px;
+                                    font-weight: idx == AppState.active_tab ? 650 : 500;
+                                    color: idx == AppState.active_tab ? Theme.accent
+                                        : tab-ta.has-hover ? Theme.text_primary : Theme.text_secondary;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+
+                    // Tab Content Card
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Theme.bg_surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: 10px;
+                        clip: true;
+
+                        if AppState.active_tab == 0 : VideoTabView { width: parent.width; height: parent.height; }
+                        if AppState.active_tab == 1 : AudioTabView { width: parent.width; height: parent.height; }
+                        if AppState.active_tab == 2 : FiltersTabView { width: parent.width; height: parent.height; }
+                        if AppState.active_tab == 3 : TrimMuxTabView { width: parent.width; height: parent.height; }
+                        if AppState.active_tab == 4 : AdvancedTabView { width: parent.width; height: parent.height; }
+                    }
+                }
+            }
+        }
+
+        // --- Bottom Sticky Command Dock ---
+        Rectangle {
+            vertical-stretch: 0;
+            height: dock-col.preferred-height;
+            background: Theme.bg_surface;
+            Rectangle {
+                y: 0px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
+            }
+
+            dock-col := VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 10px;
+                padding-bottom: 12px;
+                spacing: 8px;
+
+                if AppState.banner_visible : Rectangle {
+                    vertical-stretch: 0;
+                    height: banner-row.preferred-height;
+                    background: Theme.bg_elevated;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: 6px;
+                    banner-row := HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        Text {
+                            text: AppState.banner_text;
+                            font-size: 12px;
+                            color: AppState.banner_level == 2 ? Theme.error
+                                : AppState.banner_level == 1 ? Theme.warning
+                                : Theme.text_secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: 10px;
+                    Text {
+                        text: "TERMINAL COMMAND";
+                        font-size: 11px;
+                        font-weight: 700;
+                        letter-spacing: 0.6px;
+                        color: Theme.text_secondary;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text {
+                        text: "Shell:";
+                        font-size: 12px;
+                        color: Theme.text_secondary;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        FCombo {
+                            width: 128px;
+                            model: AppState.shell_labels;
+                            current-index <=> AppState.shell_idx;
+                            selected(idx) => { AppState.shell_changed(idx); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        FCheck {
+                            text: "Multi-line";
+                            checked <=> AppState.multiline_command;
+                            toggled(c) => { AppState.multiline_changed(c); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        FButton {
+                            text: "Export Script...";
+                            enabled: AppState.command_actions_enabled;
+                            clicked => { AppState.export_script(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        FButton {
+                            primary: true;
+                            text: AppState.copy_button_text;
+                            enabled: AppState.command_actions_enabled;
+                            clicked => { AppState.copy_command(); }
+                        }
+                    }
+                }
+
+                // Pure themed scrollable monospace command preview
+                Rectangle {
+                    vertical-stretch: 0;
+                    height: 88px;
+                    background: Theme.bg_input;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: 8px;
+                    clip: true;
+
+                    ScrollView {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, cmd-ti.preferred-height + 16px);
+
+                        cmd-ti := TextInput {
+                            x: 10px;
+                            y: 8px;
+                            width: max(120px, parent.visible-width - 20px);
+                            height: max(parent.visible-height - 16px, self.preferred-height);
+                            text: AppState.generated_command;
+                            read-only: true;
+                            single-line: false;
+                            wrap: word-wrap;
+                            font-family: "Consolas";
+                            font-size: 12px;
+                            color: Theme.text_primary;
+                            selection-background-color: Theme.accent;
+                            selection-foreground-color: Theme.accent_text;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if AppState.modal_kind != 0 : ModalOverlay {
+        width: parent.width;
+        height: parent.height;
+    }
+}
