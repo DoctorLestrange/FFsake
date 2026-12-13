@@ -740,7 +740,14 @@ impl AppController {
             let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
             let suffix = &self.settings.default_output_suffix;
             let mut candidate = p.with_file_name(format!("{stem}{suffix}{ext}"));
-            if candidate == p {
+            let same_path = if cfg!(windows) {
+                candidate
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&p.to_string_lossy())
+            } else {
+                candidate == p
+            };
+            if same_path {
                 candidate = p.with_file_name(format!("{stem}_out{ext}"));
             }
             st.set_output_path(candidate.to_string_lossy().into_owned().into());
@@ -2158,6 +2165,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 c.last_probed_input.clear();
                 c.show_clear_probe(&ui);
             } else if !c.is_batch() {
+                if trimmed != c.last_probed_input && c.current_probe.is_some() {
+                    c.last_probed_input.clear();
+                    c.show_clear_probe(&ui);
+                    ui.global::<AppState>().set_probe_status(
+                        "Path edited. Click Probe or press Enter to analyze with ffprobe.".into(),
+                    );
+                }
                 c.batch_files = vec![trimmed];
                 c.active_batch_idx = 0;
             }
@@ -2767,7 +2781,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 ui.global::<AppState>()
                     .set_sub_burn_path(path.to_string_lossy().into_owned().into());
-                ctrl_rc.borrow().rebuild_command(&ui);
+                let c = ctrl_rc.borrow();
+                c.rebuild_command(&ui);
+                drop(c);
+                ctrl_rc
+                    .borrow_mut()
+                    .schedule_autosave(ui.as_weak(), ctrl_rc.clone());
             }
         });
     }
@@ -2777,11 +2796,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ctrl_rc = ctrl.clone();
         st.on_fill_trim_duration(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let c = ctrl_rc.borrow();
-            if !c.probe_duration_display.is_empty() {
-                ui.global::<AppState>()
-                    .set_trim_end(c.probe_duration_display.clone().into());
-                c.rebuild_command(&ui);
+            let dur_opt = {
+                let c = ctrl_rc.borrow();
+                if c.probe_duration_display.is_empty() {
+                    None
+                } else {
+                    Some(c.probe_duration_display.clone())
+                }
+            };
+            if let Some(dur) = dur_opt {
+                ui.global::<AppState>().set_trim_end(dur.into());
+                ctrl_rc.borrow().rebuild_command(&ui);
+                ctrl_rc
+                    .borrow_mut()
+                    .schedule_autosave(ui.as_weak(), ctrl_rc.clone());
             }
         });
     }
@@ -2845,20 +2873,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if cmd.is_empty() {
                 return;
             }
-            if let Ok(mut cb) = arboard::Clipboard::new() {
-                let _ = cb.set_text(cmd);
-                st_g.set_copy_button_text("Copied!".into());
-                let ui_w = ui.as_weak();
-                ctrl_rc.borrow().copy_timer.start(
-                    TimerMode::SingleShot,
-                    Duration::from_millis(1600),
-                    move || {
-                        if let Some(u) = ui_w.upgrade() {
-                            u.global::<AppState>()
-                                .set_copy_button_text("Copy Command".into());
-                        }
-                    },
-                );
+            match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(cmd)) {
+                Ok(()) => {
+                    st_g.set_copy_button_text("Copied!".into());
+                    let ui_w = ui.as_weak();
+                    ctrl_rc.borrow().copy_timer.start(
+                        TimerMode::SingleShot,
+                        Duration::from_millis(1600),
+                        move || {
+                            if let Some(u) = ui_w.upgrade() {
+                                u.global::<AppState>()
+                                    .set_copy_button_text("Copy Command".into());
+                            }
+                        },
+                    );
+                }
+                Err(e) => {
+                    st_g.set_banner_level(2);
+                    st_g.set_banner_text(format!("[ERROR] Clipboard error: {e}").into());
+                    st_g.set_banner_visible(true);
+                }
             }
         });
     }
@@ -2900,13 +2934,92 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .set_file_name(default_name)
                 .save_file()
             {
-                if std::fs::write(&path, body).is_ok() && shell == "bash" {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ =
-                            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+                match std::fs::write(&path, body) {
+                    Ok(()) => {
+                        if shell == "bash" {
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::fs::PermissionsExt;
+                                let _ = std::fs::set_permissions(
+                                    &path,
+                                    std::fs::Permissions::from_mode(0o755),
+                                );
+                            }
+                        }
                     }
+                    Err(e) => {
+                        st_g.set_banner_level(2);
+                        st_g.set_banner_text(format!("[ERROR] Failed to save script: {e}").into());
+                        st_g.set_banner_visible(true);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        st.on_run_in_runner(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let st_g = ui.global::<AppState>();
+            let cmd = st_g.get_generated_command().trim().to_string();
+            if cmd.is_empty() {
+                return;
+            }
+
+            let Some(runner_bin) = resolve_runner_executable() else {
+                st_g.set_banner_level(2);
+                st_g.set_banner_text(
+                    "[ERROR] FFsake Runner executable (ffsake-runner) was not found alongside FFsake or on PATH.".into(),
+                );
+                st_g.set_banner_visible(true);
+                return;
+            };
+
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let handoff_path = std::env::temp_dir()
+                .join(format!("ffsake_handoff_{}_{stamp}.txt", std::process::id()));
+            if let Err(e) = std::fs::write(&handoff_path, &cmd) {
+                st_g.set_banner_level(2);
+                st_g.set_banner_text(
+                    format!("[ERROR] Failed to stage commands for Runner: {e}").into(),
+                );
+                st_g.set_banner_visible(true);
+                return;
+            }
+
+            let mut launch = std::process::Command::new(&runner_bin);
+            launch
+                .arg("--commands-file")
+                .arg(&handoff_path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const DETACHED_PROCESS: u32 = 0x0000_0008;
+                const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+                launch.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+            }
+
+            match launch.spawn() {
+                Ok(mut child) => {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&handoff_path);
+                    st_g.set_banner_level(2);
+                    st_g.set_banner_text(
+                        format!("[ERROR] Failed to launch FFsake Runner: {e}").into(),
+                    );
+                    st_g.set_banner_visible(true);
                 }
             }
         });
@@ -2914,4 +3027,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     ui.run()?;
     Ok(())
+}
+
+fn resolve_runner_executable() -> Option<std::path::PathBuf> {
+    let exe_suffix = std::env::consts::EXE_SUFFIX;
+    let candidates = [
+        format!("ffsake-runner{exe_suffix}"),
+        format!("FFsakeRunner{exe_suffix}"),
+        format!("FFsake-Runner{exe_suffix}"),
+    ];
+    if let Ok(cur_exe) = std::env::current_exe() {
+        if let Some(dir) = cur_exe.parent() {
+            for name in &candidates {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    for name in ["ffsake-runner", "FFsakeRunner"] {
+        if let Ok(found) = which::which(name) {
+            return Some(found);
+        }
+    }
+    None
 }

@@ -551,3 +551,53 @@ impl AppSettings {
         self
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RunnerSettings {
+    pub theme: String,
+    pub ffmpeg_path: String,
+    pub ffprobe_path: String,
+    pub auto_scroll: bool,
+    pub window_width: i32,
+    pub window_height: i32,
+    pub window_x: Option<i32>,
+    pub window_y: Option<i32>,
+    pub window_maximized: bool,
+}
+
+impl Default for RunnerSettings {
+    fn default() -> Self {
+        Self {
+            theme: "dark".to_string(),
+            ffmpeg_path: "ffmpeg".to_string(),
+            ffprobe_path: "ffprobe".to_string(),
+            auto_scroll: true,
+            window_width: 1120,
+            window_height: 760,
+            window_x: None,
+            window_y: None,
+            window_maximized: false,
+        }
+    }
+}
+
+impl RunnerSettings {
+    pub fn normalized(mut self) -> Self {
+        if self.theme != "dark" && self.theme != "light" {
+            self.theme = "dark".to_string();
+        }
+        if self.ffmpeg_path.trim().is_empty() {
+            self.ffmpeg_path = "ffmpeg".to_string();
+        }
+        if self.ffprobe_path.trim().is_empty() {
+            self.ffprobe_path = "ffprobe".to_string();
+        }
+        self.window_width = self.window_width.max(760);
+        self.window_height = self.window_height.max(540);
+        let valid_coord = |c: Option<i32>| c.filter(|&v| v > -16000 && v < 32000);
+        self.window_x = valid_coord(self.window_x);
+        self.window_y = valid_coord(self.window_y);
+        self
+    }
+}

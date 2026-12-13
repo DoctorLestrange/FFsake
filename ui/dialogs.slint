@@ -2,11 +2,22 @@ import { Theme } from "theme.slint";
 import { AppState } from "state.slint";
 import { FButton, FCheck, FCombo, FFormRow, FGroup, FInput } from "components.slint";
 
-export component ModalOverlay inherits Rectangle {
-    background: #00000099;
+export component ModalOverlay inherits FocusScope {
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            AppState.modal_kind = 0;
+            return accept;
+        }
+        reject
+    }
 
-    // Absorb background clicks
-    TouchArea {}
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #00000099;
+
+        // Absorb background clicks
+        TouchArea {}
 
     // 1: Save Profile Dialog
     if AppState.modal_kind == 1 : Rectangle {
@@ -243,5 +254,6 @@ export component ModalOverlay inherits Rectangle {
                 FButton { primary: true; text: "Restore Defaults"; clicked => { AppState.confirm_restore_all(); } }
             }
         }
+    }
     }
 }

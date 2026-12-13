@@ -2,6 +2,23 @@
 
 All notable changes to **FFsake** will be documented in this file.
 
+## [0.3.0] - 2026-12-13
+
+### Added
+- **FFsake Runner (`ffsake-runner`)**: Standalone, single-instance detached FFmpeg command runner executable launched via **Run in Runner** in FFsake or independently:
+  - Enforces strict single-instance execution across launches (`CreateMutexW` + authenticated localhost TCP IPC on Windows; `flock` + Unix domain socket IPC on Linux), focusing the existing Runner window and safely handing off incoming commands without interrupting an active encode.
+  - Parses PowerShell, CMD, Bash, or custom FFmpeg commands/scripts (including 2-pass encodes, isolated temp working directories for relative `-passlogfile`s, custom executable paths, and shell continuations) into a sequential job queue with automatic multi-input `ffprobe` duration calculation (`-ss`/`-t`/`-to` aware).
+  - Dual progress bars tracking **Current File** and **Total Queue** completion, speed, fps, elapsed time, and ETA.
+  - Full transport controls: **Start Encode**, true OS process **Pause / Continue** (`NtSuspendProcess`/`NtResumeProcess` on Windows, `SIGSTOP`/`SIGCONT` on Unix), **Skip File**, **Cancel**, **Open Output Folder**, and a close-while-encoding confirmation dialog.
+  - Large raw console output pane supporting `\r` live status updates, bounded line history, **Auto-scroll**, **Clear Log**, **Copy Log**, and **Save Log...**.
+  - Bundled into Windows Inno Setup installer, Windows zip archive, Linux `.deb` package, and Linux `.tar.gz` archive (`install.sh`/`uninstall.sh`).
+- **Modal `Escape` Key Support**: Pressing `Escape` dismisses open modal dialogs cleanly across both FFsake and FFsake Runner.
+- **VBV & Single-Axis Crop Enhancements**: Partial crop coordinates (`X` without `Y` or `Y` without `X`) now default the omitted axis to `0` (`crop=W:H:X:0` / `0:Y`), and entering a VBV Bufsize without a positive Maxrate displays an informational hint.
+
+### Fixed
+- **Live Numeric Spinbox Updates (`FSpin`)**: Fixed delayed parameter updates where clearing a spinbox (e.g., Keyframe GOP/Threads/VBV), typing out-of-range values, or leaving keyboard focus inside a spinbox held edits or reverted external preset/slider updates until another text field was focused.
+- **Constructor Edge Cases**: Wired manual `Output Target` edits to `output_text_edited`, cleared stale `ffprobe` state when manually editing the input path, used case-insensitive output collision checks on Windows, and surfaced clipboard/export errors cleanly instead of failing silently.
+
 ## [0.2.1] - 2026-12-13
 
 ### Fixed

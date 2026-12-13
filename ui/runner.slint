@@ -1,0 +1,887 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { FBadge, FButton, FCheck, FFormRow, FGroup, FInput } from "components.slint";
+
+export { Theme }
+
+export struct RunnerJobRow {
+    index_text: string,
+    title: string,
+    subtitle: string,
+    status_text: string,
+    status_code: int, // 0=Pending, 1=Running, 2=Paused, 3=Done, 4=Skipped, 5=Failed, 6=Cancelled
+    progress_text: string,
+    is_current: bool,
+}
+
+export global RunnerState {
+    in-out property <string> theme_button_text: "Light";
+    in-out property <string> ffmpeg_status_text: "ffmpeg ready";
+    in-out property <bool> ffmpeg_ok: true;
+    in-out property <string> status_badge_text: "Idle";
+    in-out property <int> status_badge_kind: 0; // 0=idle, 1=running, 2=paused, 3=done, 4=error/warn
+
+    // Commands & Queue
+    in-out property <string> commands_text: "";
+    in-out property <[RunnerJobRow]> queue_jobs: [];
+    in-out property <string> queue_summary: "0 jobs";
+
+    // Banner / IPC Staged Commands
+    in-out property <bool> banner_visible: false;
+    in-out property <string> banner_text: "";
+    in-out property <int> banner_level: 0; // 0=info, 1=warning, 2=error
+    in-out property <bool> pending_ipc_visible: false;
+    in-out property <string> pending_ipc_text: "New commands arrived from FFsake while encoding is active.";
+
+    // Execution State
+    in-out property <bool> is_running: false;
+    in-out property <bool> is_paused: false;
+    in-out property <bool> can_start: false;
+    in-out property <bool> can_open_output: false;
+
+    // Progress Bars (0.0 .. 1.0)
+    in-out property <float> current_progress: 0.0;
+    in-out property <bool> current_indeterminate: false;
+    in-out property <string> current_label: "No active job";
+    in-out property <string> current_metrics: "0%";
+
+    in-out property <float> total_progress: 0.0;
+    in-out property <string> total_label: "Batch Progress";
+    in-out property <string> total_metrics: "0 / 0 · Elapsed 00:00";
+
+    // Console Output
+    in-out property <string> console_text: "";
+    in-out property <bool> auto_scroll: true;
+    in-out property <string> copy_log_text: "Copy Log";
+
+    // Modals (0=none, 1=settings, 2=confirm close)
+    in-out property <int> modal_kind: 0;
+    in-out property <string> dlg_ffmpeg_path: "ffmpeg";
+    in-out property <string> dlg_ffprobe_path: "ffprobe";
+
+    // Callbacks
+    callback toggle_theme();
+    callback open_settings();
+    callback save_settings();
+    callback browse_ffmpeg();
+    callback browse_ffprobe();
+
+    callback load_script();
+    callback parse_queue();
+    callback clear_commands();
+    callback commands_edited();
+
+    callback start_encode();
+    callback pause_encode();
+    callback continue_encode();
+    callback skip_file();
+    callback cancel_encode();
+    callback open_output_folder();
+
+    callback auto_scroll_changed(bool);
+    callback clear_log();
+    callback copy_log();
+    callback save_log();
+
+    callback apply_pending_ipc();
+    callback dismiss_pending_ipc();
+    callback confirm_force_close();
+}
+
+component ProgressBarTrack inherits Rectangle {
+    in property <float> value: 0.0;
+    in property <bool> paused: false;
+    in property <bool> error_state: false;
+    in property <bool> done_state: false;
+    in property <bool> indeterminate: false;
+
+    height: 11px;
+    border-radius: 5.5px;
+    background: Theme.bg_input;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        height: parent.height;
+        width: indeterminate
+            ? parent.width * 0.35
+            : parent.width * max(0.0, min(1.0, root.value));
+        border-radius: 5.5px;
+        background: root.error_state ? Theme.error
+            : root.paused ? Theme.warning
+            : root.done_state ? Theme.success
+            : Theme.accent;
+
+        animate width { duration: 120ms; easing: ease-out; }
+    }
+}
+
+export component RunnerWindow inherits Window {
+    title: "FFsake Runner — FFmpeg Execution Studio";
+    icon: @image-url("../assets/ffsake.png");
+    preferred-width: 1120px;
+    preferred-height: 760px;
+    min-width: 760px;
+    min-height: 540px;
+    background: Theme.bg_window;
+
+    public function scroll_console_to_bottom() {
+        console-scroll.content-y = min(0px, console-scroll.visible-height - console-scroll.content-height);
+    }
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // --- Top Bar ---
+        Rectangle {
+            height: 54px;
+            vertical-stretch: 0;
+            background: Theme.bg_surface;
+            Rectangle {
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
+            }
+
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 10px;
+                alignment: stretch;
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 0px;
+                    Text {
+                        text: "FFsake Runner";
+                        font-size: 16px;
+                        font-weight: 700;
+                        color: Theme.text_primary;
+                    }
+                    Text {
+                        text: "Detached FFmpeg Executor · Single-Instance · v0.3.0";
+                        font-size: 10.5px;
+                        color: Theme.text_muted;
+                    }
+                }
+
+                // Live Runner Status Pill
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 24px;
+                        border-radius: 5px;
+                        border-width: 1px;
+                        border-color: RunnerState.status_badge_kind == 1 ? Theme.accent
+                            : RunnerState.status_badge_kind == 2 ? Theme.warning
+                            : RunnerState.status_badge_kind == 3 ? Theme.success
+                            : RunnerState.status_badge_kind == 4 ? Theme.error
+                            : Theme.border;
+                        background: Theme.badge_bg;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                text: RunnerState.status_badge_text;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: RunnerState.status_badge_kind == 1 ? Theme.accent
+                                    : RunnerState.status_badge_kind == 2 ? Theme.warning
+                                    : RunnerState.status_badge_kind == 3 ? Theme.success
+                                    : RunnerState.status_badge_kind == 4 ? Theme.error
+                                    : Theme.text_secondary;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                VerticalLayout {
+                    alignment: center;
+                    FBadge {
+                        text: RunnerState.ffmpeg_status_text;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    FButton {
+                        text: "Settings";
+                        ghost: true;
+                        enabled: !RunnerState.is_running;
+                        clicked => { RunnerState.open_settings(); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    FButton {
+                        text: RunnerState.theme_button_text;
+                        ghost: true;
+                        clicked => { RunnerState.toggle_theme(); }
+                    }
+                }
+            }
+        }
+
+        // --- Body ---
+        VerticalLayout {
+            padding: 12px;
+            spacing: 10px;
+            vertical-stretch: 1;
+
+            // Optional Pending IPC Notice
+            if RunnerState.pending_ipc_visible : Rectangle {
+                vertical-stretch: 0;
+                height: 36px;
+                border-radius: 7px;
+                border-width: 1px;
+                border-color: Theme.accent;
+                background: Theme.accent_subtle;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    Text {
+                        text: RunnerState.pending_ipc_text;
+                        font-size: 12px;
+                        color: Theme.text_primary;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        FButton {
+                            compact: true;
+                            primary: true;
+                            enabled: !RunnerState.is_running;
+                            text: RunnerState.is_running ? "Waiting for Finish" : "Load New Commands";
+                            clicked => { RunnerState.apply_pending_ipc(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        FButton {
+                            compact: true;
+                            text: "Dismiss";
+                            clicked => { RunnerState.dismiss_pending_ipc(); }
+                        }
+                    }
+                }
+            }
+
+            // Optional Banner
+            if RunnerState.banner_visible : Rectangle {
+                vertical-stretch: 0;
+                height: 32px;
+                border-radius: 7px;
+                border-width: 1px;
+                border-color: RunnerState.banner_level == 2 ? Theme.error
+                    : RunnerState.banner_level == 1 ? Theme.warning
+                    : Theme.border;
+                background: Theme.bg_surface;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Text {
+                        text: RunnerState.banner_text;
+                        font-size: 12px;
+                        color: RunnerState.banner_level == 2 ? Theme.error
+                            : RunnerState.banner_level == 1 ? Theme.warning
+                            : Theme.text_primary;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // --- Commands Box + Queue Split ---
+            HorizontalLayout {
+                vertical-stretch: 0;
+                height: 205px;
+                spacing: 10px;
+
+                // Left: Command Box
+                Rectangle {
+                    horizontal-stretch: 1.4;
+                    background: Theme.bg_surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: 9px;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            height: 26px;
+                            spacing: 6px;
+                            Text {
+                                text: "FFMPEG COMMANDS";
+                                font-size: 11px;
+                                font-weight: 700;
+                                letter-spacing: 0.5px;
+                                color: Theme.text_secondary;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            FButton {
+                                compact: true;
+                                text: "Load Script...";
+                                enabled: !RunnerState.is_running;
+                                clicked => { RunnerState.load_script(); }
+                            }
+                            FButton {
+                                compact: true;
+                                text: "Parse Queue";
+                                enabled: !RunnerState.is_running;
+                                clicked => { RunnerState.parse_queue(); }
+                            }
+                            FButton {
+                                compact: true;
+                                text: "Clear";
+                                enabled: !RunnerState.is_running && RunnerState.commands_text != "";
+                                clicked => { RunnerState.clear_commands(); }
+                            }
+                        }
+
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: Theme.bg_input;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            border-radius: 7px;
+                            clip: true;
+
+                            if RunnerState.commands_text == "" : Text {
+                                x: 10px;
+                                y: 8px;
+                                width: parent.width - 20px;
+                                text: "Paste FFmpeg command(s) here (PowerShell, CMD, Bash, or plain ffmpeg args), load a script, or click \"Run in Runner\" inside FFsake.";
+                                font-size: 12px;
+                                color: Theme.text_muted;
+                                wrap: word-wrap;
+                            }
+
+                            ScrollView {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                height: parent.height;
+                                content-width: self.visible-width;
+                                content-height: max(self.visible-height, cmd-input.preferred-height + 16px);
+
+                                cmd-input := TextInput {
+                                    x: 10px;
+                                    y: 8px;
+                                    width: max(120px, parent.visible-width - 20px);
+                                    height: max(parent.visible-height - 16px, self.preferred-height);
+                                    text <=> RunnerState.commands_text;
+                                    read-only: RunnerState.is_running;
+                                    single-line: false;
+                                    wrap: word-wrap;
+                                    font-family: "Consolas";
+                                    font-size: 12px;
+                                    color: RunnerState.is_running ? Theme.text_secondary : Theme.text_primary;
+                                    selection-background-color: Theme.accent;
+                                    selection-foreground-color: Theme.accent_text;
+                                    edited => { RunnerState.commands_edited(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Right: Queue List
+                Rectangle {
+                    horizontal-stretch: 1.0;
+                    background: Theme.bg_surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: 9px;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            height: 26px;
+                            spacing: 6px;
+                            Text {
+                                text: "QUEUE";
+                                font-size: 11px;
+                                font-weight: 700;
+                                letter-spacing: 0.5px;
+                                color: Theme.text_secondary;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text {
+                                text: RunnerState.queue_summary;
+                                font-size: 11.5px;
+                                color: Theme.text_muted;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: Theme.bg_input;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            border-radius: 7px;
+                            clip: true;
+
+                            if RunnerState.queue_jobs.length == 0 : Text {
+                                text: "No queued jobs parsed yet.";
+                                font-size: 12px;
+                                color: Theme.text_muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            ScrollView {
+                                width: parent.width;
+                                height: parent.height;
+                                VerticalLayout {
+                                    padding: 6px;
+                                    spacing: 5px;
+                                    for job in RunnerState.queue_jobs : Rectangle {
+                                        height: 44px;
+                                        border-radius: 6px;
+                                        border-width: 1px;
+                                        border-color: job.is_current ? Theme.accent : Theme.border;
+                                        background: job.is_current ? Theme.accent_subtle : Theme.bg_elevated;
+
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            spacing: 8px;
+
+                                            Text {
+                                                width: 22px;
+                                                text: job.index_text;
+                                                font-size: 11.5px;
+                                                font-weight: 700;
+                                                color: Theme.text_muted;
+                                                vertical-alignment: center;
+                                            }
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                alignment: center;
+                                                spacing: 1px;
+                                                Text {
+                                                    text: job.title;
+                                                    font-size: 12px;
+                                                    font-weight: 600;
+                                                    color: Theme.text_primary;
+                                                    overflow: elide;
+                                                }
+                                                Text {
+                                                    text: job.subtitle;
+                                                    font-size: 10.5px;
+                                                    color: Theme.text_secondary;
+                                                    overflow: elide;
+                                                }
+                                            }
+
+                                            Text {
+                                                text: job.progress_text;
+                                                font-size: 11px;
+                                                font-family: "Consolas";
+                                                color: Theme.text_secondary;
+                                                vertical-alignment: center;
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    height: 20px;
+                                                    border-radius: 4px;
+                                                    background: Theme.badge_bg;
+                                                    border-width: 1px;
+                                                    border-color: job.status_code == 1 ? Theme.accent
+                                                        : job.status_code == 2 ? Theme.warning
+                                                        : job.status_code == 3 ? Theme.success
+                                                        : job.status_code == 5 ? Theme.error
+                                                        : Theme.border;
+                                                    HorizontalLayout {
+                                                        padding-left: 7px;
+                                                        padding-right: 7px;
+                                                        Text {
+                                                            text: job.status_text;
+                                                            font-size: 10.5px;
+                                                            font-weight: 600;
+                                                            color: job.status_code == 1 ? Theme.accent
+                                                                : job.status_code == 2 ? Theme.warning
+                                                                : job.status_code == 3 ? Theme.success
+                                                                : job.status_code == 5 ? Theme.error
+                                                                : Theme.text_secondary;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // --- Dual Progress Bars & Transport Controls ---
+            Rectangle {
+                vertical-stretch: 0;
+                background: Theme.bg_surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: 9px;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+
+                    // Progress 1: Current File
+                    VerticalLayout {
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "Current File: " + RunnerState.current_label;
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.text_primary;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: RunnerState.current_metrics;
+                                font-size: 11.5px;
+                                font-family: "Consolas";
+                                color: Theme.text_secondary;
+                            }
+                        }
+                        ProgressBarTrack {
+                            value: RunnerState.current_progress;
+                            paused: RunnerState.is_paused;
+                            indeterminate: RunnerState.current_indeterminate;
+                            done_state: RunnerState.status_badge_kind == 3;
+                            error_state: RunnerState.status_badge_kind == 4;
+                        }
+                    }
+
+                    // Progress 2: Total Progress
+                    VerticalLayout {
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: RunnerState.total_label;
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.text_primary;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: RunnerState.total_metrics;
+                                font-size: 11.5px;
+                                font-family: "Consolas";
+                                color: Theme.text_secondary;
+                            }
+                        }
+                        ProgressBarTrack {
+                            value: RunnerState.total_progress;
+                            paused: RunnerState.is_paused;
+                            done_state: RunnerState.status_badge_kind == 3;
+                            error_state: RunnerState.status_badge_kind == 4;
+                        }
+                    }
+
+                    // Transport Controls
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 32px;
+
+                        FButton {
+                            primary: true;
+                            text: "Start Encode";
+                            enabled: RunnerState.can_start && !RunnerState.is_running;
+                            clicked => { RunnerState.start_encode(); }
+                        }
+
+                        FButton {
+                            text: "Pause";
+                            enabled: RunnerState.is_running && !RunnerState.is_paused;
+                            clicked => { RunnerState.pause_encode(); }
+                        }
+
+                        FButton {
+                            text: "Continue";
+                            enabled: RunnerState.is_running && RunnerState.is_paused;
+                            clicked => { RunnerState.continue_encode(); }
+                        }
+
+                        FButton {
+                            text: "Skip File";
+                            enabled: RunnerState.is_running;
+                            clicked => { RunnerState.skip_file(); }
+                        }
+
+                        FButton {
+                            text: "Cancel";
+                            enabled: RunnerState.is_running;
+                            clicked => { RunnerState.cancel_encode(); }
+                        }
+
+                        Rectangle { horizontal-stretch: 1; }
+
+                        FButton {
+                            text: "Open Output Folder";
+                            enabled: RunnerState.can_open_output;
+                            clicked => { RunnerState.open_output_folder(); }
+                        }
+                    }
+                }
+            }
+
+            // --- Large Raw Console Output Panel ---
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 180px;
+                background: Theme.bg_surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: 9px;
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        height: 26px;
+                        spacing: 8px;
+                        Text {
+                            text: "RAW CONSOLE OUTPUT";
+                            font-size: 11px;
+                            font-weight: 700;
+                            letter-spacing: 0.5px;
+                            color: Theme.text_secondary;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        VerticalLayout {
+                            alignment: center;
+                            FCheck {
+                                text: "Auto-scroll";
+                                wrap_label: false;
+                                checked <=> RunnerState.auto_scroll;
+                                toggled(c) => { RunnerState.auto_scroll_changed(c); }
+                            }
+                        }
+                        FButton {
+                            compact: true;
+                            text: "Clear Log";
+                            enabled: RunnerState.console_text != "";
+                            clicked => { RunnerState.clear_log(); }
+                        }
+                        FButton {
+                            compact: true;
+                            text: RunnerState.copy_log_text;
+                            enabled: RunnerState.console_text != "";
+                            clicked => { RunnerState.copy_log(); }
+                        }
+                        FButton {
+                            compact: true;
+                            text: "Save Log...";
+                            enabled: RunnerState.console_text != "";
+                            clicked => { RunnerState.save_log(); }
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Theme.bg_input;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: 7px;
+                        clip: true;
+
+                        if RunnerState.console_text == "" : Text {
+                            x: 10px;
+                            y: 8px;
+                            text: "FFmpeg stdout/stderr output will appear here live during encoding...";
+                            font-size: 12px;
+                            color: Theme.text_muted;
+                        }
+
+                        console-scroll := ScrollView {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            content-width: self.visible-width;
+                            content-height: max(self.visible-height, log-ti.preferred-height + 16px);
+
+                            log-ti := TextInput {
+                                x: 10px;
+                                y: 8px;
+                                width: max(120px, parent.visible-width - 20px);
+                                height: max(parent.visible-height - 16px, self.preferred-height);
+                                text: RunnerState.console_text;
+                                read-only: true;
+                                single-line: false;
+                                wrap: word-wrap;
+                                font-family: "Consolas";
+                                font-size: 11.5px;
+                                color: Theme.text_primary;
+                                selection-background-color: Theme.accent;
+                                selection-foreground-color: Theme.accent_text;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Modal Overlays ---
+    if RunnerState.modal_kind != 0 : FocusScope {
+        width: parent.width;
+        height: parent.height;
+
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                RunnerState.modal_kind = 0;
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: #00000099;
+            TouchArea {}
+
+        // Settings Modal
+        if RunnerState.modal_kind == 1 : Rectangle {
+            width: 540px;
+            height: rs-col.preferred-height;
+            background: Theme.bg_surface;
+            border-width: 1px;
+            border-color: Theme.border_strong;
+            border-radius: 10px;
+
+            rs-col := VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                Text {
+                    text: "FFsake Runner Settings";
+                    font-size: 15px;
+                    font-weight: 700;
+                    color: Theme.text_primary;
+                }
+                FGroup {
+                    title: "EXECUTABLES";
+                    FFormRow {
+                        label-width: 132px;
+                        label: "ffmpeg Path:";
+                        HorizontalLayout {
+                            spacing: 6px;
+                            FInput {
+                                horizontal-stretch: 1;
+                                text <=> RunnerState.dlg_ffmpeg_path;
+                                placeholder: "ffmpeg";
+                            }
+                            FButton {
+                                text: "Browse...";
+                                clicked => { RunnerState.browse_ffmpeg(); }
+                            }
+                        }
+                    }
+                    FFormRow {
+                        label-width: 132px;
+                        label: "ffprobe Path:";
+                        HorizontalLayout {
+                            spacing: 6px;
+                            FInput {
+                                horizontal-stretch: 1;
+                                text <=> RunnerState.dlg_ffprobe_path;
+                                placeholder: "ffprobe";
+                            }
+                            FButton {
+                                text: "Browse...";
+                                clicked => { RunnerState.browse_ffprobe(); }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { horizontal-stretch: 1; }
+                    FButton {
+                        text: "Cancel";
+                        clicked => { RunnerState.modal_kind = 0; }
+                    }
+                    FButton {
+                        primary: true;
+                        text: "Save";
+                        clicked => { RunnerState.save_settings(); }
+                    }
+                }
+            }
+        }
+
+        // Confirm Close While Active Modal
+        if RunnerState.modal_kind == 2 : Rectangle {
+            width: 440px;
+            height: cc-col.preferred-height;
+            background: Theme.bg_surface;
+            border-width: 1px;
+            border-color: Theme.border_strong;
+            border-radius: 10px;
+
+            cc-col := VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                Text {
+                    text: "Encode in Progress";
+                    font-size: 15px;
+                    font-weight: 700;
+                    color: Theme.text_primary;
+                }
+                Text {
+                    text: "An FFmpeg encode is currently active or paused. Closing Runner now will terminate the active FFmpeg process and cancel all remaining jobs.";
+                    font-size: 12.5px;
+                    color: Theme.text_secondary;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { horizontal-stretch: 1; }
+                    FButton {
+                        primary: true;
+                        text: "Keep Running";
+                        clicked => { RunnerState.modal_kind = 0; }
+                    }
+                    FButton {
+                        text: "Terminate & Close";
+                        clicked => { RunnerState.confirm_force_close(); }
+                    }
+                }
+            }
+        }
+        }
+    }
+}

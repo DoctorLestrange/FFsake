@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag to build and publish"
         required: true
-        default: "v0.2.1"
+        default: "v0.3.0"
         type: string
 
 permissions:
@@ -63,21 +63,25 @@ jobs:
           sudo apt-get install -y dpkg-dev xvfb libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev pkg-config
 
       - name: Run unit & persistence tests
-        run: cargo test --lib --bins --test command_builder_tests --test persistence_tests
+        run: cargo test --lib --bins --test command_builder_tests --test persistence_tests --test runner_core_tests
 
-      - name: Build native release binary
-        run: cargo build --release
+      - name: Build native release binaries
+        run: cargo build --release --bins
 
-      - name: Smoke-test native executable (Windows)
+      - name: Smoke-test native executables (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $proc = Start-Process -FilePath ".\target\release\ffsake.exe" -ArgumentList "--smoke-test" -Wait -PassThru
           if ($proc.ExitCode -ne 0) { throw "Standalone smoke test failed with exit code $($proc.ExitCode)" }
+          $rproc = Start-Process -FilePath ".\target\release\ffsake-runner.exe" -ArgumentList "--smoke-test" -Wait -PassThru
+          if ($rproc.ExitCode -ne 0) { throw "Runner smoke test failed with exit code $($rproc.ExitCode)" }
 
-      - name: Smoke-test native executable (Linux)
+      - name: Smoke-test native executables (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a env SLINT_BACKEND=winit-software ./target/release/ffsake --smoke-test
+        run: |
+          xvfb-run -a env SLINT_BACKEND=winit-software ./target/release/ffsake --smoke-test
+          xvfb-run -a env SLINT_BACKEND=winit-software ./target/release/ffsake-runner --smoke-test
 
       - name: Package Windows standalone archive & installer
         if: runner.os == 'Windows'
@@ -87,6 +91,7 @@ jobs:
           $version = "${{ needs.prepare.outputs.version }}"
           New-Item -ItemType Directory -Force -Path staging, release-artifacts | Out-Null
           Copy-Item ".\target\release\ffsake.exe" ".\staging\FFsake.exe"
+          Copy-Item ".\target\release\ffsake-runner.exe" ".\staging\ffsake-runner.exe"
           Copy-Item ".\README.md" ".\staging\README.md"
           Copy-Item ".\LICENSE" ".\staging\LICENSE"
           Compress-Archive -Path ".\staging\*" -DestinationPath "release-artifacts\FFsake-$tag-windows-x64.zip" -Force
@@ -130,6 +135,9 @@ jobs:
           $installedExe = Join-Path $testDir "FFsake.exe"
           $runTest = Start-Process -FilePath $installedExe -ArgumentList "--smoke-test" -Wait -PassThru
           if ($runTest.ExitCode -ne 0) { throw "Installed FFsake smoke test failed with $($runTest.ExitCode)" }
+          $installedRunner = Join-Path $testDir "ffsake-runner.exe"
+          $runnerTest = Start-Process -FilePath $installedRunner -ArgumentList "--smoke-test" -Wait -PassThru
+          if ($runnerTest.ExitCode -ne 0) { throw "Installed FFsake Runner smoke test failed with $($runnerTest.ExitCode)" }
 
           $uninst = Join-Path $testDir "unins000.exe"
           if (Test-Path $uninst) {
@@ -145,16 +153,18 @@ jobs:
 
           mkdir -p staging/assets release-artifacts
           cp target/release/ffsake staging/FFsake
+          cp target/release/ffsake-runner staging/ffsake-runner
           cp README.md staging/README.md
           cp LICENSE staging/LICENSE
           cp assets/ffsake.svg staging/assets/ffsake.svg
           cp assets/ffsake.png staging/assets/ffsake.png
           sed 's/\r$//' packaging/linux/ffsake.desktop > staging/ffsake.desktop
+          sed 's/\r$//' packaging/linux/ffsake-runner.desktop > staging/ffsake-runner.desktop
           sed 's/\r$//' packaging/linux/install.sh > staging/install.sh
           sed 's/\r$//' packaging/linux/uninstall.sh > staging/uninstall.sh
-          chmod 0755 staging/FFsake staging/install.sh staging/uninstall.sh
-          chmod 0644 staging/ffsake.desktop staging/assets/ffsake.svg staging/assets/ffsake.png staging/README.md staging/LICENSE
-          tar -C staging -czf "release-artifacts/FFsake-${TAG}-linux-x64.tar.gz" FFsake ffsake.desktop install.sh uninstall.sh assets README.md LICENSE
+          chmod 0755 staging/FFsake staging/ffsake-runner staging/install.sh staging/uninstall.sh
+          chmod 0644 staging/ffsake.desktop staging/ffsake-runner.desktop staging/assets/ffsake.svg staging/assets/ffsake.png staging/README.md staging/LICENSE
+          tar -C staging -czf "release-artifacts/FFsake-${TAG}-linux-x64.tar.gz" FFsake ffsake-runner ffsake.desktop ffsake-runner.desktop install.sh uninstall.sh assets README.md LICENSE
 
           mkdir -p deb-pkg/DEBIAN \
                    deb-pkg/usr/bin \
@@ -164,8 +174,10 @@ jobs:
                    deb-pkg/usr/share/doc/ffsake
 
           install -m 0755 target/release/ffsake deb-pkg/usr/bin/ffsake
+          install -m 0755 target/release/ffsake-runner deb-pkg/usr/bin/ffsake-runner
           sed 's/\r$//' packaging/linux/ffsake.desktop > deb-pkg/usr/share/applications/ffsake.desktop
-          chmod 0644 deb-pkg/usr/share/applications/ffsake.desktop
+          sed 's/\r$//' packaging/linux/ffsake-runner.desktop > deb-pkg/usr/share/applications/ffsake-runner.desktop
+          chmod 0644 deb-pkg/usr/share/applications/ffsake.desktop deb-pkg/usr/share/applications/ffsake-runner.desktop
           install -m 0644 assets/ffsake.svg deb-pkg/usr/share/icons/hicolor/scalable/apps/ffsake.svg
           install -m 0644 assets/ffsake.png deb-pkg/usr/share/icons/hicolor/512x512/apps/ffsake.png
           install -m 0644 README.md deb-pkg/usr/share/doc/ffsake/README.md
@@ -179,7 +191,7 @@ jobs:
           Package: ffsake
           Architecture: amd64
           EOF
-          SHLIB_DEPS="$(dpkg-shlibdeps -O deb-pkg/usr/bin/ffsake | sed -n 's/^shlibs:Depends=//p')"
+          SHLIB_DEPS="$(dpkg-shlibdeps -O deb-pkg/usr/bin/ffsake deb-pkg/usr/bin/ffsake-runner | sed -n 's/^shlibs:Depends=//p')"
           rm -rf debian
           RUNTIME_DEPS="libxkbcommon0, libxkbcommon-x11-0, libgl1, libegl1"
           if [ -n "${SHLIB_DEPS}" ]; then
@@ -200,10 +212,10 @@ jobs:
           Recommends: ffmpeg
           Maintainer: DoctorLestrange <https://github.com/DoctorLestrange/FFsake>
           Homepage: https://github.com/DoctorLestrange/FFsake
-          Description: Native FFmpeg command constructor with ffprobe inspection and batch mode
+          Description: Native FFmpeg command constructor with ffprobe inspection and batch runner
            FFsake analyzes media files with ffprobe, lets you configure video, audio,
-           scaling, filter, trim, and muxing options in a Rust + Slint UI, and builds
-           shell-quoted FFmpeg commands for PowerShell, CMD, and Bash/Zsh.
+           scaling, filter, trim, and muxing options in a Rust + Slint UI, builds
+           shell-quoted FFmpeg commands, and executes them in FFsake Runner.
           EOF
 
           DEB_FILE="release-artifacts/FFsake-${TAG}-linux-x64.deb"
@@ -213,6 +225,7 @@ jobs:
           sudo apt-get install -y /tmp/ffsake-test.deb
           rm -f /tmp/ffsake-test.deb
           xvfb-run -a env SLINT_BACKEND=winit-software ffsake --smoke-test
+          xvfb-run -a env SLINT_BACKEND=winit-software ffsake-runner --smoke-test
           sudo apt-get remove -y ffsake
 
       - name: Upload build artifact

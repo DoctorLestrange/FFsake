@@ -1,0 +1,2013 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use ffsake::ffprobe::{check_binary_version, resolve_binary};
+use ffsake::models::RunnerSettings;
+use ffsake::persistence::PersistenceManager;
+use ffsake::runner_core::{
+    build_execution_args, format_eta_clock, parse_commands, parse_progress_kv, parse_stderr_stats,
+    probe_job_duration, ConsoleBuffer, EncodeJob, JobStatus, OverwriteHint, ProgressSnapshot,
+};
+use ffsake::single_instance::{acquire_or_forward, InstanceAcquireResult, IpcHandoffMessage};
+use slint::{CloseRequestResponse, ModelRc, Timer, TimerMode, VecModel};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
+
+include!(concat!(env!("OUT_DIR"), "/runner.rs"));
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+mod os_proc {
+    use std::ffi::c_void;
+
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            dw_process_id: u32,
+        ) -> *mut c_void;
+        fn TerminateProcess(h_process: *mut c_void, u_exit_code: u32) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtSuspendProcess(process_handle: *mut c_void) -> i32;
+        fn NtResumeProcess(process_handle: *mut c_void) -> i32;
+    }
+
+    pub fn suspend_pid(pid: u32) -> Result<(), String> {
+        let handle = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid) };
+        if handle.is_null() {
+            return Err(format!("Failed to open process {pid} for suspension."));
+        }
+        let status = unsafe { NtSuspendProcess(handle) };
+        unsafe { CloseHandle(handle) };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "NtSuspendProcess returned NTSTATUS 0x{status:08X}."
+            ))
+        }
+    }
+
+    pub fn resume_pid(pid: u32) -> Result<(), String> {
+        let handle = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid) };
+        if handle.is_null() {
+            return Err(format!("Failed to open process {pid} for resume."));
+        }
+        let status = unsafe { NtResumeProcess(handle) };
+        unsafe { CloseHandle(handle) };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(format!("NtResumeProcess returned NTSTATUS 0x{status:08X}."))
+        }
+    }
+
+    pub fn terminate_pid(pid: u32) {
+        let _ = resume_pid(pid);
+        let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+        if !handle.is_null() {
+            unsafe {
+                TerminateProcess(handle, 1);
+                CloseHandle(handle);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+mod os_proc {
+    pub fn suspend_pid(pid: u32) -> Result<(), String> {
+        let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(format!("Failed to send SIGSTOP to PID {pid}."))
+        }
+    }
+
+    pub fn resume_pid(pid: u32) -> Result<(), String> {
+        let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(format!("Failed to send SIGCONT to PID {pid}."))
+        }
+    }
+
+    pub fn terminate_pid(pid: u32) {
+        let _ = unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) };
+        let _ = unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    }
+}
+
+#[derive(Debug)]
+struct EngineShared {
+    jobs: Vec<EncodeJob>,
+    is_running: bool,
+    is_paused: bool,
+    current_job_idx: Option<usize>,
+    current_pass_idx: usize,
+    current_snapshot: ProgressSnapshot,
+    active_pid: Option<u32>,
+    started_at: Option<Instant>,
+    pause_started_at: Option<Instant>,
+    paused_accumulated: Duration,
+    console: ConsoleBuffer,
+    console_revision: u64,
+    jobs_revision: u64,
+    last_output_path: Option<String>,
+    banner: Option<(i32, String)>, // 0=info, 1=warn, 2=err
+    overall_badge: (i32, String),  // 0=idle, 1=running, 2=paused, 3=done, 4=err
+    run_id: u64,
+}
+
+impl EngineShared {
+    fn new() -> Self {
+        Self {
+            jobs: Vec::new(),
+            is_running: false,
+            is_paused: false,
+            current_job_idx: None,
+            current_pass_idx: 0,
+            current_snapshot: ProgressSnapshot::default(),
+            active_pid: None,
+            started_at: None,
+            pause_started_at: None,
+            paused_accumulated: Duration::ZERO,
+            console: ConsoleBuffer::new(4500),
+            console_revision: 0,
+            jobs_revision: 0,
+            last_output_path: None,
+            banner: None,
+            overall_badge: (0, "Idle".to_string()),
+            run_id: 0,
+        }
+    }
+
+    fn effective_elapsed(&self) -> Duration {
+        let Some(start) = self.started_at else {
+            return Duration::ZERO;
+        };
+        let active_pause = self
+            .pause_started_at
+            .map(|p| p.elapsed())
+            .unwrap_or(Duration::ZERO);
+        start
+            .elapsed()
+            .saturating_sub(self.paused_accumulated)
+            .saturating_sub(active_pause)
+    }
+
+    fn total_progress_fraction(&self) -> f32 {
+        let count = self.jobs.len();
+        if count == 0 {
+            return 0.0;
+        }
+        let all_known = self
+            .jobs
+            .iter()
+            .all(|j| j.expected_duration_sec.is_some_and(|d| d > 0.0));
+        if all_known {
+            let mut total_w = 0.0f64;
+            let mut done_w = 0.0f64;
+            for j in &self.jobs {
+                let w = j.expected_duration_sec.unwrap_or(1.0).max(0.1);
+                total_w += w;
+                let frac = match j.status {
+                    JobStatus::Completed | JobStatus::Skipped | JobStatus::Failed => 1.0,
+                    JobStatus::Running | JobStatus::Paused => j.progress.clamp(0.0, 1.0) as f64,
+                    JobStatus::Pending | JobStatus::Cancelled => j.progress.clamp(0.0, 1.0) as f64,
+                };
+                done_w += w * frac;
+            }
+            if total_w > 0.0 {
+                return (done_w / total_w).clamp(0.0, 1.0) as f32;
+            }
+        }
+        let sum: f32 = self
+            .jobs
+            .iter()
+            .map(|j| match j.status {
+                JobStatus::Completed | JobStatus::Skipped | JobStatus::Failed => 1.0,
+                _ => j.progress.clamp(0.0, 1.0),
+            })
+            .sum();
+        (sum / count as f32).clamp(0.0, 1.0)
+    }
+}
+
+struct RunnerController {
+    persistence: PersistenceManager,
+    settings: RunnerSettings,
+    engine: Arc<Mutex<EngineShared>>,
+    cancel_flag: Arc<AtomicBool>,
+    skip_flag: Arc<AtomicBool>,
+    pending_ipc_commands: Option<String>,
+    last_rendered_console_rev: u64,
+    last_rendered_jobs_rev: u64,
+    allow_close_now: bool,
+
+    // Window tracking
+    pending_initial_maximize: bool,
+    initial_max_deadline: Option<Instant>,
+    monitor_bounds_checked: bool,
+    window_maximized: bool,
+    last_normal_width: i32,
+    last_normal_height: i32,
+    last_normal_x: Option<i32>,
+    last_normal_y: Option<i32>,
+
+    autosave_timer: Timer,
+    poll_timer: Timer,
+    copy_timer: Timer,
+    ipc_timer: Timer,
+}
+
+impl RunnerController {
+    fn new(persistence: PersistenceManager) -> Self {
+        let settings = persistence.load_runner_settings();
+        Self {
+            persistence,
+            last_normal_width: settings.window_width,
+            last_normal_height: settings.window_height,
+            last_normal_x: settings.window_x,
+            last_normal_y: settings.window_y,
+            window_maximized: settings.window_maximized,
+            pending_initial_maximize: settings.window_maximized,
+            initial_max_deadline: None,
+            monitor_bounds_checked: false,
+            settings,
+            engine: Arc::new(Mutex::new(EngineShared::new())),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            skip_flag: Arc::new(AtomicBool::new(false)),
+            pending_ipc_commands: None,
+            last_rendered_console_rev: u64::MAX,
+            last_rendered_jobs_rev: u64::MAX,
+            allow_close_now: false,
+            autosave_timer: Timer::default(),
+            poll_timer: Timer::default(),
+            copy_timer: Timer::default(),
+            ipc_timer: Timer::default(),
+        }
+    }
+
+    fn save_settings_synced(&mut self) {
+        self.settings.window_maximized = self.window_maximized;
+        self.settings.window_width = self.last_normal_width.max(760);
+        self.settings.window_height = self.last_normal_height.max(540);
+        self.settings.window_x = self.last_normal_x;
+        self.settings.window_y = self.last_normal_y;
+        let _ = self.persistence.save_runner_settings(&self.settings);
+    }
+
+    fn schedule_autosave(&self, ui_weak: slint::Weak<RunnerWindow>, ctrl_rc: Rc<RefCell<Self>>) {
+        let weak = Rc::downgrade(&ctrl_rc);
+        self.autosave_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(350),
+            move || {
+                if ui_weak.upgrade().is_none() {
+                    return;
+                }
+                if let Some(rc) = weak.upgrade() {
+                    rc.borrow_mut().save_settings_synced();
+                }
+            },
+        );
+    }
+
+    fn apply_theme_and_binaries(&self, ui: &RunnerWindow) {
+        let is_dark = self.settings.theme == "dark";
+        ui.global::<Theme>().set_dark(is_dark);
+        let st = ui.global::<RunnerState>();
+        st.set_theme_button_text(if is_dark {
+            "Light".into()
+        } else {
+            "Dark".into()
+        });
+        st.set_auto_scroll(self.settings.auto_scroll);
+
+        let ffmpeg_res = resolve_binary(&self.settings.ffmpeg_path, "ffmpeg");
+        let (ffmpeg_ok, _) = check_binary_version(&self.settings.ffmpeg_path, "ffmpeg");
+        if ffmpeg_res.is_some() && ffmpeg_ok {
+            st.set_ffmpeg_ok(true);
+            st.set_ffmpeg_status_text("ffmpeg ready".into());
+        } else {
+            st.set_ffmpeg_ok(false);
+            st.set_ffmpeg_status_text("ffmpeg missing".into());
+        }
+    }
+
+    fn parse_command_box_into_queue(&self, ui: &RunnerWindow, show_error_banner: bool) {
+        let st = ui.global::<RunnerState>();
+        let raw = st.get_commands_text().to_string();
+        let mut eng = self.engine.lock().unwrap();
+        if eng.is_running {
+            return;
+        }
+        if raw.trim().is_empty() {
+            eng.jobs.clear();
+            eng.jobs_revision += 1;
+            eng.overall_badge = (0, "Idle".to_string());
+            if show_error_banner {
+                eng.banner = None;
+            }
+            drop(eng);
+            self.sync_ui_from_engine(ui);
+            return;
+        }
+        match parse_commands(&raw) {
+            Ok(jobs) => {
+                eng.jobs = jobs;
+                eng.jobs_revision += 1;
+                eng.overall_badge = (0, "Ready".to_string());
+                if show_error_banner {
+                    eng.banner = None;
+                }
+            }
+            Err(e) => {
+                eng.jobs.clear();
+                eng.jobs_revision += 1;
+                eng.overall_badge = (4, "Parse Error".to_string());
+                if show_error_banner {
+                    eng.banner = Some((2, e));
+                }
+            }
+        }
+        drop(eng);
+        self.sync_ui_from_engine(ui);
+    }
+
+    fn sync_ui_from_engine(&self, _ui: &RunnerWindow) {
+        // Implemented via free function syncing & updating revision tracking safely.
+    }
+}
+
+fn sync_runner_ui(ui: &RunnerWindow, ctrl_rc: &Rc<RefCell<RunnerController>>) {
+    let st = ui.global::<RunnerState>();
+    let (
+        jobs_rows_opt,
+        queue_summary,
+        is_running,
+        is_paused,
+        can_start,
+        can_open_output,
+        cur_prog,
+        cur_indet,
+        cur_label,
+        cur_metrics,
+        tot_prog,
+        tot_label,
+        tot_metrics,
+        badge_kind,
+        badge_text,
+        banner,
+        console_rev,
+        jobs_rev,
+        console_text_opt,
+    ) = {
+        let mut ctrl = ctrl_rc.borrow_mut();
+        let last_console_rev = ctrl.last_rendered_console_rev;
+        let last_jobs_rev = ctrl.last_rendered_jobs_rev;
+        let ffmpeg_ok = st.get_ffmpeg_ok();
+        let has_cmd_text = !st.get_commands_text().trim().is_empty();
+
+        let (
+            jobs_rows_opt,
+            queue_summary,
+            is_running,
+            is_paused,
+            can_start,
+            can_open_output,
+            cur_prog,
+            cur_indet,
+            cur_label,
+            cur_metrics,
+            tot_prog,
+            tot_label,
+            tot_metrics,
+            badge_kind,
+            badge_text,
+            banner,
+            console_rev,
+            jobs_rev,
+            console_text_opt,
+        ) = {
+            let eng = ctrl.engine.lock().unwrap();
+            let count = eng.jobs.len();
+            let done_cnt = eng
+                .jobs
+                .iter()
+                .filter(|j| matches!(j.status, JobStatus::Completed | JobStatus::Skipped))
+                .count();
+            let fail_cnt = eng
+                .jobs
+                .iter()
+                .filter(|j| j.status == JobStatus::Failed)
+                .count();
+
+            let jobs_rows_opt = if eng.jobs_revision != last_jobs_rev {
+                let mut rows = Vec::with_capacity(count);
+                for j in &eng.jobs {
+                    let is_cur = eng.current_job_idx == Some(j.index);
+                    let pass_tag = if j.is_two_pass() {
+                        if is_cur && eng.is_running {
+                            format!("2-pass ({}/{})", eng.current_pass_idx + 1, j.passes.len())
+                        } else {
+                            "2-pass".to_string()
+                        }
+                    } else {
+                        "1-pass".to_string()
+                    };
+                    let dur_part = j
+                        .expected_duration_sec
+                        .map(format_eta_clock)
+                        .unwrap_or_else(|| "unknown dur".to_string());
+                    let subtitle = if !j.note.is_empty() {
+                        format!("{pass_tag} · {}", j.note)
+                    } else {
+                        format!("{pass_tag} · {dur_part}")
+                    };
+                    let pct = if matches!(j.status, JobStatus::Completed) {
+                        "100%".to_string()
+                    } else if j.expected_duration_sec.is_some() || j.progress > 0.0 {
+                        format!("{:.0}%", (j.progress * 100.0).clamp(0.0, 100.0))
+                    } else if j.status == JobStatus::Running {
+                        "...".to_string()
+                    } else {
+                        "--".to_string()
+                    };
+                    rows.push(RunnerJobRow {
+                        index_text: format!("#{}", j.index + 1).into(),
+                        title: j.title.clone().into(),
+                        subtitle: subtitle.into(),
+                        status_text: j.status.label().into(),
+                        status_code: j.status.code(),
+                        progress_text: pct.into(),
+                        is_current: is_cur,
+                    });
+                }
+                Some(rows)
+            } else {
+                None
+            };
+
+            let total_known_dur: f64 = eng
+                .jobs
+                .iter()
+                .filter_map(|j| j.expected_duration_sec)
+                .sum();
+            let q_sum = if count == 0 {
+                "0 jobs".to_string()
+            } else if total_known_dur > 0.0 {
+                format!(
+                    "{count} {} · {}",
+                    if count == 1 { "job" } else { "jobs" },
+                    format_eta_clock(total_known_dur)
+                )
+            } else {
+                format!("{count} {}", if count == 1 { "job" } else { "jobs" })
+            };
+
+            let (cur_prog, cur_indet, cur_label, cur_metrics) =
+                if let Some(cidx) = eng.current_job_idx {
+                    if let Some(job) = eng.jobs.get(cidx) {
+                        let pass_lbl = if job.is_two_pass() {
+                            format!(
+                                "{} (Pass {}/{})",
+                                job.title,
+                                eng.current_pass_idx + 1,
+                                job.passes.len()
+                            )
+                        } else {
+                            job.title.clone()
+                        };
+                        let speed_s = if eng.current_snapshot.speed.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {}", eng.current_snapshot.speed)
+                        };
+                        let fps_s = if eng.current_snapshot.fps.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {} fps", eng.current_snapshot.fps)
+                        };
+                        let time_s = eng
+                            .current_snapshot
+                            .out_time_sec
+                            .map(format_eta_clock)
+                            .unwrap_or_else(|| "00:00".to_string());
+                        if job.expected_duration_sec.is_some() {
+                            let pct = (job.progress * 100.0).clamp(0.0, 100.0);
+                            (
+                                job.progress.clamp(0.0, 1.0),
+                                false,
+                                pass_lbl,
+                                format!("{pct:.1}% · {time_s}{speed_s}{fps_s}"),
+                            )
+                        } else {
+                            (
+                                0.0,
+                                eng.is_running && !eng.is_paused,
+                                pass_lbl,
+                                format!("{time_s} encoded{speed_s}{fps_s}"),
+                            )
+                        }
+                    } else {
+                        (0.0, false, "No active job".to_string(), "0%".to_string())
+                    }
+                } else if count > 0 && eng.jobs.iter().all(|j| j.status == JobStatus::Completed) {
+                    (
+                        1.0,
+                        false,
+                        "All files finished".to_string(),
+                        "100%".to_string(),
+                    )
+                } else {
+                    (0.0, false, "No active job".to_string(), "0%".to_string())
+                };
+
+            let tot_prog = eng.total_progress_fraction();
+            let elapsed = eng.effective_elapsed();
+            let eta_part = if eng.is_running && tot_prog > 0.02 && tot_prog < 0.999 {
+                let total_est = elapsed.as_secs_f64() / tot_prog as f64;
+                let rem = (total_est - elapsed.as_secs_f64()).max(0.0);
+                format!(" · ETA {}", format_eta_clock(rem))
+            } else {
+                String::new()
+            };
+            let tot_label = if count == 0 {
+                "Batch Progress".to_string()
+            } else {
+                format!(
+                    "Total Progress ({done_cnt}/{count} done{})",
+                    if fail_cnt > 0 {
+                        format!(", {fail_cnt} failed")
+                    } else {
+                        String::new()
+                    }
+                )
+            };
+            let tot_metrics = format!(
+                "{:.1}% · Elapsed {}{}",
+                (tot_prog * 100.0).clamp(0.0, 100.0),
+                format_eta_clock(elapsed.as_secs_f64()),
+                eta_part
+            );
+
+            let console_text_opt = if eng.console_revision != last_console_rev {
+                Some(eng.console.render_text())
+            } else {
+                None
+            };
+
+            let can_open_out = eng
+                .last_output_path
+                .as_deref()
+                .map(|p| {
+                    let path = Path::new(p);
+                    path.exists() || path.parent().is_some_and(Path::exists)
+                })
+                .unwrap_or(false);
+
+            (
+                jobs_rows_opt,
+                q_sum,
+                eng.is_running,
+                eng.is_paused,
+                !eng.is_running && ffmpeg_ok && (count > 0 || has_cmd_text),
+                can_open_out,
+                cur_prog,
+                cur_indet,
+                cur_label,
+                cur_metrics,
+                tot_prog,
+                tot_label,
+                tot_metrics,
+                eng.overall_badge.0,
+                eng.overall_badge.1.clone(),
+                eng.banner.clone(),
+                eng.console_revision,
+                eng.jobs_revision,
+                console_text_opt,
+            )
+        };
+
+        ctrl.last_rendered_console_rev = console_rev;
+        ctrl.last_rendered_jobs_rev = jobs_rev;
+        (
+            jobs_rows_opt,
+            queue_summary,
+            is_running,
+            is_paused,
+            can_start,
+            can_open_output,
+            cur_prog,
+            cur_indet,
+            cur_label,
+            cur_metrics,
+            tot_prog,
+            tot_label,
+            tot_metrics,
+            badge_kind,
+            badge_text,
+            banner,
+            console_rev,
+            jobs_rev,
+            console_text_opt,
+        )
+    };
+
+    let _ = (console_rev, jobs_rev);
+    if let Some(jobs_rows) = jobs_rows_opt {
+        st.set_queue_jobs(ModelRc::new(VecModel::from(jobs_rows)));
+    }
+    st.set_queue_summary(queue_summary.into());
+    st.set_is_running(is_running);
+    st.set_is_paused(is_paused);
+    st.set_can_start(can_start);
+    st.set_can_open_output(can_open_output);
+
+    st.set_current_progress(cur_prog);
+    st.set_current_indeterminate(cur_indet);
+    st.set_current_label(cur_label.into());
+    st.set_current_metrics(cur_metrics.into());
+
+    st.set_total_progress(tot_prog);
+    st.set_total_label(tot_label.into());
+    st.set_total_metrics(tot_metrics.into());
+
+    st.set_status_badge_kind(badge_kind);
+    st.set_status_badge_text(badge_text.into());
+
+    if let Some((lvl, txt)) = banner {
+        st.set_banner_level(lvl);
+        st.set_banner_text(txt.into());
+        st.set_banner_visible(true);
+    } else {
+        st.set_banner_visible(false);
+    }
+
+    if let Some(text) = console_text_opt {
+        st.set_console_text(text.into());
+        if st.get_auto_scroll() {
+            ui.invoke_scroll_console_to_bottom();
+        }
+    }
+}
+
+fn bring_window_to_front(window: &slint::Window) {
+    let _ = window.show();
+    window.with_winit_window(|w| {
+        w.set_minimized(false);
+        w.focus_window();
+    });
+}
+
+fn ensure_window_on_screen(window: &slint::Window, wx: i32, wy: i32) {
+    window.with_winit_window(|w| {
+        let size = w.outer_size();
+        let phys_w = size.width.max(400) as i32;
+        let phys_h = size.height.max(300) as i32;
+        let right = wx + phys_w;
+        let bottom = wy + phys_h;
+
+        let on_any = w.available_monitors().any(|m| {
+            let mp = m.position();
+            let ms = m.size();
+            let mr = mp.x + ms.width as i32;
+            let mb = mp.y + ms.height as i32;
+            right > mp.x + 40 && wx < mr - 40 && bottom > mp.y + 40 && wy < mb - 40
+        });
+        if !on_any {
+            if let Some(primary) = w.primary_monitor().or_else(|| w.current_monitor()) {
+                let mp = primary.position();
+                let ms = primary.size();
+                let nx = mp.x + ((ms.width as i32 - phys_w) / 2).max(0);
+                let ny = mp.y + ((ms.height as i32 - phys_h) / 2).max(0);
+                w.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(nx, ny));
+            }
+        }
+    });
+}
+
+fn resolve_pass_executable(cmd_exe: &str, settings_ffmpeg: &str) -> PathBuf {
+    let trimmed = cmd_exe.trim();
+    let norm = trimmed.replace('\\', "/");
+    let fname = norm.rsplit('/').next().unwrap_or(&norm);
+    let stem = fname
+        .strip_suffix(".exe")
+        .or_else(|| fname.strip_suffix(".EXE"))
+        .unwrap_or(fname);
+    let is_generic_ffmpeg =
+        !trimmed.contains('/') && !trimmed.contains('\\') && stem.eq_ignore_ascii_case("ffmpeg");
+    if !is_generic_ffmpeg && !trimmed.is_empty() {
+        return resolve_binary(trimmed, trimmed).unwrap_or_else(|| PathBuf::from(trimmed));
+    }
+    resolve_binary(settings_ffmpeg, "ffmpeg").unwrap_or_else(|| PathBuf::from(settings_ffmpeg))
+}
+
+fn spawn_ffmpeg_child(
+    exe_path: &Path,
+    args: &[String],
+    working_dir: Option<&Path>,
+) -> std::io::Result<Child> {
+    let mut cmd = Command::new(exe_path);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = working_dir {
+        cmd.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
+}
+
+fn decode_utf8_streaming(pending: &mut Vec<u8>, incoming: &[u8]) -> String {
+    pending.extend_from_slice(incoming);
+    match std::str::from_utf8(pending) {
+        Ok(valid) => {
+            let s = valid.to_string();
+            pending.clear();
+            s
+        }
+        Err(e) => {
+            let valid_up_to = e.valid_up_to();
+            let mut out = String::from_utf8_lossy(&pending[..valid_up_to]).into_owned();
+            if let Some(err_len) = e.error_len() {
+                out.push('\u{FFFD}');
+                pending.drain(..valid_up_to + err_len);
+                if !pending.is_empty() {
+                    let rest = std::mem::take(pending);
+                    out.push_str(&decode_utf8_streaming(pending, &rest));
+                }
+            } else {
+                pending.drain(..valid_up_to);
+            }
+            out
+        }
+    }
+}
+
+fn start_worker_thread(
+    ui_weak: slint::Weak<RunnerWindow>,
+    ctrl_rc: &Rc<RefCell<RunnerController>>,
+) {
+    let (engine, cancel_flag, skip_flag, ffmpeg_exe, ffprobe_exe, run_id) = {
+        let ctrl = ctrl_rc.borrow();
+        ctrl.cancel_flag.store(false, Ordering::SeqCst);
+        ctrl.skip_flag.store(false, Ordering::SeqCst);
+
+        let ffmpeg_exe = ctrl.settings.ffmpeg_path.clone();
+        let ffprobe_exe = ctrl.settings.ffprobe_path.clone();
+
+        let run_id = {
+            let mut eng = ctrl.engine.lock().unwrap();
+            eng.run_id += 1;
+            let rid = eng.run_id;
+            eng.is_running = true;
+            eng.is_paused = false;
+            eng.started_at = Some(Instant::now());
+            eng.pause_started_at = None;
+            eng.paused_accumulated = Duration::ZERO;
+            eng.current_job_idx = None;
+            eng.current_pass_idx = 0;
+            eng.current_snapshot = ProgressSnapshot::default();
+            eng.banner = None;
+            eng.overall_badge = (1, "Preparing...".to_string());
+            for j in &mut eng.jobs {
+                j.status = JobStatus::Pending;
+                j.progress = 0.0;
+                j.note.clear();
+            }
+            eng.jobs_revision += 1;
+            let job_len = eng.jobs.len();
+            eng.console
+                .push_line(format!("=== FFsake Runner started {job_len} job(s) ==="));
+            eng.console_revision += 1;
+            rid
+        };
+        (
+            ctrl.engine.clone(),
+            ctrl.cancel_flag.clone(),
+            ctrl.skip_flag.clone(),
+            ffmpeg_exe,
+            ffprobe_exe,
+            run_id,
+        )
+    };
+
+    // Start 100ms live poll timer for smooth UI updates while worker is active
+    {
+        let ui_w = ui_weak.clone();
+        let ctrl_w = Rc::downgrade(ctrl_rc);
+        ctrl_rc.borrow().poll_timer.start(
+            TimerMode::Repeated,
+            Duration::from_millis(100),
+            move || {
+                if let (Some(u), Some(cr)) = (ui_w.upgrade(), ctrl_w.upgrade()) {
+                    sync_runner_ui(&u, &cr);
+                    let still_running = cr.borrow().engine.lock().unwrap().is_running;
+                    if !still_running {
+                        cr.borrow().poll_timer.stop();
+                        // Apply pending IPC commands notice label becomes clickable when idle
+                    }
+                }
+            },
+        );
+    }
+
+    std::thread::spawn(move || {
+        let job_count = {
+            let eng = engine.lock().unwrap();
+            eng.jobs.clone()
+        };
+
+        // Probe input durations upfront so both current & total progress bars are accurate.
+        for job in &job_count {
+            if cancel_flag.load(Ordering::SeqCst) {
+                break;
+            }
+            if let Some(dur) = probe_job_duration(job, &ffprobe_exe, Some(&cancel_flag)) {
+                let mut eng = engine.lock().unwrap();
+                if eng.run_id == run_id {
+                    if let Some(target) = eng.jobs.get_mut(job.index) {
+                        target.expected_duration_sec = Some(dur);
+                        eng.jobs_revision += 1;
+                    }
+                }
+            }
+        }
+
+        let total_jobs = job_count.len();
+        for idx in 0..total_jobs {
+            if cancel_flag.load(Ordering::SeqCst) {
+                break;
+            }
+            skip_flag.store(false, Ordering::SeqCst);
+
+            let job_snapshot = {
+                let mut eng = engine.lock().unwrap();
+                eng.current_job_idx = Some(idx);
+                eng.current_pass_idx = 0;
+                eng.current_snapshot = ProgressSnapshot::default();
+                eng.overall_badge = (1, format!("Running · {}/{}", idx + 1, total_jobs));
+                if let Some(j) = eng.jobs.get_mut(idx) {
+                    j.status = JobStatus::Running;
+                    j.progress = 0.0;
+                    if !j.output_path.is_empty()
+                        && !j.passes.last().is_some_and(|p| p.is_null_output)
+                    {
+                        eng.last_output_path = Some(j.output_path.clone());
+                    }
+                }
+                eng.jobs_revision += 1;
+                let snap = eng.jobs[idx].clone();
+                eng.console.push_line(format!(
+                    "\n--- [Job {}/{}] {} ---",
+                    idx + 1,
+                    total_jobs,
+                    snap.title
+                ));
+                eng.console_revision += 1;
+                snap
+            };
+
+            let pass_count = job_snapshot.passes.len();
+            let final_pass = job_snapshot.passes.last();
+
+            // Respect `-n` (do not overwrite) before spending time running Pass 1 of a 2-pass job
+            if final_pass.is_some_and(|p| {
+                p.overwrite == OverwriteHint::No
+                    && !p.is_null_output
+                    && !p.output_path.is_empty()
+                    && Path::new(&p.output_path).exists()
+            }) {
+                let mut eng = engine.lock().unwrap();
+                let mut skipped_msg = None;
+                if let Some(j) = eng.jobs.get_mut(idx) {
+                    j.status = JobStatus::Skipped;
+                    j.progress = 1.0;
+                    j.note = "Output exists (-n)".to_string();
+                    skipped_msg = Some(format!(
+                        "--- Skipped (-n, output already exists): {} ---",
+                        j.output_path
+                    ));
+                }
+                eng.jobs_revision += 1;
+                if let Some(msg) = skipped_msg {
+                    eng.console.push_line(msg);
+                    eng.console_revision += 1;
+                }
+                continue;
+            }
+
+            // Isolate 2-pass relative `-passlogfile` writes into a dedicated temp dir when all I/O paths are absolute
+            let job_temp_workdir: Option<PathBuf> = if job_snapshot
+                .passes
+                .iter()
+                .all(|p| p.has_only_absolute_paths())
+                && job_snapshot
+                    .passes
+                    .iter()
+                    .any(|p| p.has_relative_passlogfile())
+            {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                let dir = std::env::temp_dir()
+                    .join(format!("ffsake_2pass_{}_{idx}_{stamp}", std::process::id()));
+                if std::fs::create_dir_all(&dir).is_ok() {
+                    Some(dir)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let mut job_failed_msg: Option<String> = None;
+
+            for (p_idx, pass) in job_snapshot.passes.iter().enumerate() {
+                if cancel_flag.load(Ordering::SeqCst) || skip_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+
+                let (exec_args, injected_progress) = build_execution_args(&pass.args);
+                {
+                    let mut eng = engine.lock().unwrap();
+                    eng.current_pass_idx = p_idx;
+                    eng.current_snapshot = ProgressSnapshot::default();
+                    if pass_count > 1 {
+                        eng.jobs_revision += 1;
+                        eng.console.push_line(format!(
+                            "[Pass {}/{}] Starting...",
+                            p_idx + 1,
+                            pass_count
+                        ));
+                        eng.console_revision += 1;
+                    }
+                }
+
+                let exe_path = resolve_pass_executable(&pass.executable, &ffmpeg_exe);
+                let mut child =
+                    match spawn_ffmpeg_child(&exe_path, &exec_args, job_temp_workdir.as_deref()) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            job_failed_msg = Some(format!("Failed to launch ffmpeg: {e}"));
+                            let mut eng = engine.lock().unwrap();
+                            eng.console
+                                .push_line(format!("ERROR: Failed to launch ffmpeg: {e}"));
+                            eng.console_revision += 1;
+                            break;
+                        }
+                    };
+
+                {
+                    let mut eng = engine.lock().unwrap();
+                    eng.active_pid = Some(child.id());
+                }
+
+                let stdout = child.stdout.take();
+                let stderr = child.stderr.take();
+
+                let eng_out = engine.clone();
+                let stdout_handle = stdout.map(|mut out_pipe| {
+                    std::thread::spawn(move || {
+                        let mut buf = [0u8; 4096];
+                        let mut pending = Vec::new();
+                        let mut line_acc = String::new();
+                        loop {
+                            match out_pipe.read(&mut buf) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    let text = decode_utf8_streaming(&mut pending, &buf[..n]);
+                                    if injected_progress {
+                                        line_acc.push_str(&text);
+                                        while let Some(pos) = line_acc.find('\n') {
+                                            let line =
+                                                line_acc[..pos].trim_end_matches('\r').to_string();
+                                            line_acc.drain(..=pos);
+                                            let mut eng = eng_out.lock().unwrap();
+                                            parse_progress_kv(&line, &mut eng.current_snapshot);
+                                            if let Some(dur) = eng
+                                                .jobs
+                                                .get(idx)
+                                                .and_then(|j| j.expected_duration_sec)
+                                            {
+                                                if let Some(t) = eng.current_snapshot.out_time_sec {
+                                                    let pass_frac =
+                                                        (t / dur).clamp(0.0, 1.0) as f32;
+                                                    let overall_frac = (p_idx as f32 + pass_frac)
+                                                        / pass_count as f32;
+                                                    if let Some(j) = eng.jobs.get_mut(idx) {
+                                                        let prev_pct =
+                                                            (j.progress * 100.0).floor() as i32;
+                                                        let new_pct =
+                                                            (overall_frac * 100.0).floor() as i32;
+                                                        j.progress = overall_frac;
+                                                        if new_pct != prev_pct {
+                                                            eng.jobs_revision += 1;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        let mut eng = eng_out.lock().unwrap();
+                                        eng.console.push_chunk(&text);
+                                        eng.console_revision += 1;
+                                    }
+                                }
+                            }
+                        }
+                    })
+                });
+
+                let eng_err = engine.clone();
+                let stderr_handle = stderr.map(|mut err_pipe| {
+                    std::thread::spawn(move || {
+                        let mut buf = [0u8; 4096];
+                        let mut pending = Vec::new();
+                        let mut status_acc = String::new();
+                        loop {
+                            match err_pipe.read(&mut buf) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    let text = decode_utf8_streaming(&mut pending, &buf[..n]);
+                                    let mut eng = eng_err.lock().unwrap();
+                                    eng.console.push_chunk(&text);
+                                    eng.console_revision += 1;
+
+                                    if !injected_progress
+                                        || eng.current_snapshot.out_time_sec.is_none()
+                                    {
+                                        status_acc.push_str(&text);
+                                        if let Some(last_seg) =
+                                            status_acc.rsplit(['\r', '\n']).next()
+                                        {
+                                            parse_stderr_stats(last_seg, &mut eng.current_snapshot);
+                                            if let Some(dur) = eng
+                                                .jobs
+                                                .get(idx)
+                                                .and_then(|j| j.expected_duration_sec)
+                                            {
+                                                if let Some(t) = eng.current_snapshot.out_time_sec {
+                                                    let pass_frac =
+                                                        (t / dur).clamp(0.0, 1.0) as f32;
+                                                    let overall_frac = (p_idx as f32 + pass_frac)
+                                                        / pass_count as f32;
+                                                    if let Some(j) = eng.jobs.get_mut(idx) {
+                                                        let prev_pct =
+                                                            (j.progress * 100.0).floor() as i32;
+                                                        let new_pct =
+                                                            (overall_frac * 100.0).floor() as i32;
+                                                        j.progress = overall_frac;
+                                                        if new_pct != prev_pct {
+                                                            eng.jobs_revision += 1;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if status_acc.len() > 2048 {
+                                            let keep = status_acc.len() - 512;
+                                            status_acc.drain(..keep);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    })
+                });
+
+                let exit_status = child.wait();
+                {
+                    let mut eng = engine.lock().unwrap();
+                    eng.active_pid = None;
+                }
+                if let Some(h) = stdout_handle {
+                    let _ = h.join();
+                }
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
+
+                if cancel_flag.load(Ordering::SeqCst) || skip_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+
+                match exit_status {
+                    Ok(st) if st.success() => {}
+                    Ok(st) => {
+                        let code = st
+                            .code()
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| "signal".to_string());
+                        job_failed_msg = Some(format!("Exited with status {code}"));
+                        break;
+                    }
+                    Err(e) => {
+                        job_failed_msg = Some(format!("Wait error: {e}"));
+                        break;
+                    }
+                }
+            }
+
+            if let Some(dir) = job_temp_workdir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+
+            let cancelled = cancel_flag.load(Ordering::SeqCst);
+            let skipped = skip_flag.load(Ordering::SeqCst);
+            {
+                let mut eng = engine.lock().unwrap();
+                // Ensure paused state clears cleanly after Skip/Cancel/Job completion
+                if let Some(ps) = eng.pause_started_at.take() {
+                    eng.paused_accumulated += ps.elapsed();
+                }
+                eng.is_paused = false;
+
+                let mut log_line_to_push: Option<String> = None;
+                if let Some(j) = eng.jobs.get_mut(idx) {
+                    if cancelled {
+                        j.status = JobStatus::Cancelled;
+                        j.note = "Cancelled".to_string();
+                    } else if skipped {
+                        j.status = JobStatus::Skipped;
+                        j.progress = 1.0;
+                        j.note = "Skipped by user".to_string();
+                        log_line_to_push = Some(format!("Skipped job: {}", j.title));
+                    } else if let Some(err) = job_failed_msg {
+                        j.status = JobStatus::Failed;
+                        j.note = err.clone();
+                        log_line_to_push = Some(format!("Job FAILED ({}): {err}", j.title));
+                    } else {
+                        j.status = JobStatus::Completed;
+                        j.progress = 1.0;
+                    }
+                }
+                eng.jobs_revision += 1;
+                if let Some(line) = log_line_to_push {
+                    eng.console.push_line(line);
+                    eng.console_revision += 1;
+                }
+            }
+
+            if cancelled {
+                break;
+            }
+        }
+
+        // Finalize run state cleanly
+        {
+            let mut eng = engine.lock().unwrap();
+            let was_cancelled = cancel_flag.load(Ordering::SeqCst);
+            if was_cancelled {
+                for j in &mut eng.jobs {
+                    if j.status == JobStatus::Pending {
+                        j.status = JobStatus::Cancelled;
+                    }
+                }
+                eng.jobs_revision += 1;
+            }
+            eng.is_running = false;
+            eng.is_paused = false;
+            eng.active_pid = None;
+            eng.current_job_idx = None;
+            if let Some(ps) = eng.pause_started_at.take() {
+                eng.paused_accumulated += ps.elapsed();
+            }
+
+            let done_cnt = eng
+                .jobs
+                .iter()
+                .filter(|j| j.status == JobStatus::Completed)
+                .count();
+            let skip_cnt = eng
+                .jobs
+                .iter()
+                .filter(|j| j.status == JobStatus::Skipped)
+                .count();
+            let fail_cnt = eng
+                .jobs
+                .iter()
+                .filter(|j| j.status == JobStatus::Failed)
+                .count();
+
+            if was_cancelled {
+                eng.overall_badge = (4, "Cancelled".to_string());
+                eng.banner = Some((1, "Encode cancelled by user.".to_string()));
+                eng.console.push_line("=== Encode queue cancelled ===");
+            } else if fail_cnt > 0 {
+                eng.overall_badge = (4, format!("Finished ({fail_cnt} failed)"));
+                eng.banner = Some((
+                    2,
+                    format!(
+                        "Completed with {fail_cnt} failure(s): {done_cnt} done, {skip_cnt} skipped."
+                    ),
+                ));
+                eng.console.push_line(format!(
+                    "=== Finished: {done_cnt} done, {skip_cnt} skipped, {fail_cnt} failed ==="
+                ));
+            } else {
+                eng.overall_badge = (3, "Done".to_string());
+                eng.banner = Some((
+                    0,
+                    format!(
+                        "Queue finished cleanly ({done_cnt} done{}).",
+                        if skip_cnt > 0 {
+                            format!(", {skip_cnt} skipped")
+                        } else {
+                            String::new()
+                        }
+                    ),
+                ));
+                eng.console.push_line(format!(
+                    "=== Finished cleanly ({done_cnt} done, {skip_cnt} skipped) ==="
+                ));
+            }
+            eng.console_revision += 1;
+        }
+
+        let _ = ui_weak.upgrade_in_event_loop(|_ui| {
+            // Final sync happens cleanly in poll_timer next tick or immediately via event loop wake
+        });
+    });
+}
+
+fn load_commands_from_text(
+    ui: &RunnerWindow,
+    ctrl_rc: &Rc<RefCell<RunnerController>>,
+    raw: String,
+    banner_msg: Option<&str>,
+) {
+    let is_running = ctrl_rc.borrow().engine.lock().unwrap().is_running;
+    if is_running {
+        ctrl_rc.borrow_mut().pending_ipc_commands = Some(raw);
+        let st = ui.global::<RunnerState>();
+        st.set_pending_ipc_text(
+            "New commands received from FFsake while encoding is active.".into(),
+        );
+        st.set_pending_ipc_visible(true);
+        return;
+    }
+
+    let st = ui.global::<RunnerState>();
+    st.set_commands_text(raw.into());
+    st.set_pending_ipc_visible(false);
+    ctrl_rc.borrow_mut().pending_ipc_commands = None;
+    ctrl_rc.borrow().parse_command_box_into_queue(ui, true);
+    if let Some(msg) = banner_msg {
+        let engine = ctrl_rc.borrow().engine.clone();
+        let mut eng = engine.lock().unwrap();
+        if eng.banner.is_none() {
+            eng.banner = Some((0, msg.to_string()));
+        }
+    }
+    sync_runner_ui(ui, ctrl_rc);
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    let smoke_test = args.iter().any(|a| a == "--smoke-test");
+
+    let mut initial_commands: Option<String> = None;
+    let mut initial_cmd_error: Option<String> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        if args[i] == "--commands-file" && i + 1 < args.len() {
+            let p = PathBuf::from(&args[i + 1]);
+            match std::fs::read_to_string(&p) {
+                Ok(content) => initial_commands = Some(content),
+                Err(e) => {
+                    initial_cmd_error = Some(format!(
+                        "Could not read staged command file '{}': {e}",
+                        p.display()
+                    ));
+                }
+            }
+            if p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("ffsake_handoff_"))
+            {
+                let _ = std::fs::remove_file(&p);
+            }
+            i += 2;
+            continue;
+        }
+        if args[i] == "--commands" && i + 1 < args.len() {
+            initial_commands = Some(args[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+
+    let persistence = PersistenceManager::new(None);
+    let ipc_dir = persistence.config_dir.clone();
+
+    let (_instance_server, ipc_rx) = if !smoke_test {
+        match acquire_or_forward(&ipc_dir, "FFsakeRunner", initial_commands.clone()) {
+            Ok(InstanceAcquireResult::Primary { server, receiver }) => {
+                (Some(server), Some(receiver))
+            }
+            Ok(InstanceAcquireResult::ForwardedToExisting) => {
+                // Commands & activate signal delivered to the running instance; exit immediately.
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("FFsake Runner single-instance error: {e}");
+                return Err(e.into());
+            }
+        }
+    } else {
+        (None, None)
+    };
+
+    let ui = RunnerWindow::new()?;
+    let ctrl = Rc::new(RefCell::new(RunnerController::new(persistence)));
+
+    {
+        let c = ctrl.borrow();
+        c.apply_theme_and_binaries(&ui);
+
+        let w = c.settings.window_width.max(760) as f32;
+        let h = c.settings.window_height.max(540) as f32;
+        ui.window().set_size(slint::LogicalSize::new(w, h));
+        if let (Some(wx), Some(wy)) = (c.settings.window_x, c.settings.window_y) {
+            if wx > -16000 && wy > -16000 && wx < 32000 && wy < 32000 {
+                ui.window()
+                    .set_position(slint::PhysicalPosition::new(wx, wy));
+            }
+        }
+    }
+
+    if let Some(cmd_text) = initial_commands {
+        load_commands_from_text(
+            &ui,
+            &ctrl,
+            cmd_text,
+            Some("Commands loaded. Review the queue and click Start Encode."),
+        );
+    } else {
+        if let Some(err) = initial_cmd_error {
+            let engine = ctrl.borrow().engine.clone();
+            engine.lock().unwrap().banner = Some((2, err));
+        }
+        sync_runner_ui(&ui, &ctrl);
+    }
+
+    if smoke_test {
+        let jobs = parse_commands("ffmpeg -y -i input.mp4 -c:v libx264 output.mp4")
+            .expect("Smoke test failed to parse basic command");
+        assert_eq!(jobs.len(), 1);
+        return Ok(());
+    }
+
+    // Bridge Single-Instance IPC receiver to the Slint event loop immediately
+    if let Some(rx) = ipc_rx {
+        let ui_weak = ui.as_weak();
+        let ipc_queue = Arc::new(Mutex::new(VecDeque::<IpcHandoffMessage>::new()));
+        let ipc_queue_reader = ipc_queue.clone();
+
+        // Check queued IPC messages whenever woken OR on a lightweight idle check fallback
+        let ctrl_w = Rc::downgrade(&ctrl);
+        let ui_w_dispatch = ui.as_weak();
+        let dispatch_ipc = Rc::new(move || {
+            let Some(u) = ui_w_dispatch.upgrade() else {
+                return;
+            };
+            let Some(cr) = ctrl_w.upgrade() else { return };
+            let msgs: Vec<IpcHandoffMessage> = {
+                let mut q = ipc_queue_reader.lock().unwrap();
+                q.drain(..).collect()
+            };
+            for m in msgs {
+                if m.activate {
+                    bring_window_to_front(u.window());
+                }
+                if let Some(cmd) = m.commands {
+                    load_commands_from_text(
+                        &u,
+                        &cr,
+                        cmd,
+                        Some("Loaded new command(s) from FFsake. Click Start Encode when ready."),
+                    );
+                }
+            }
+        });
+
+        ctrl.borrow()
+            .ipc_timer
+            .start(TimerMode::Repeated, Duration::from_millis(200), move || {
+                dispatch_ipc();
+            });
+
+        std::thread::spawn(move || {
+            while let Ok(msg) = rx.recv() {
+                {
+                    let mut q = ipc_queue.lock().unwrap();
+                    q.push_back(msg);
+                }
+                let ui_w = ui_weak.clone();
+                let _ = ui_w.upgrade_in_event_loop(|ui| {
+                    bring_window_to_front(ui.window());
+                });
+            }
+        });
+    }
+
+    // Window events (bounds safety, deferred maximize, geometry tracking)
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_weak = Rc::downgrade(&ctrl);
+        ui.window().on_winit_window_event(move |window, event| {
+            if let (Some(ui), Some(ctrl_rc)) = (ui_weak.upgrade(), ctrl_weak.upgrade()) {
+                match event {
+                    WindowEvent::Moved(_)
+                    | WindowEvent::Resized(_)
+                    | WindowEvent::Focused(true)
+                        if window.is_visible() =>
+                    {
+                        let mut do_autosave = false;
+                        {
+                            let mut c = ctrl_rc.borrow_mut();
+                            if !c.monitor_bounds_checked {
+                                c.monitor_bounds_checked = true;
+                                if let (Some(wx), Some(wy)) =
+                                    (c.settings.window_x, c.settings.window_y)
+                                {
+                                    let ui_w = ui.as_weak();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(u) = ui_w.upgrade() {
+                                            ensure_window_on_screen(u.window(), wx, wy);
+                                        }
+                                    });
+                                }
+                                if c.pending_initial_maximize && !window.is_maximized() {
+                                    c.initial_max_deadline =
+                                        Some(Instant::now() + Duration::from_secs(2));
+                                    window.set_maximized(true);
+                                } else {
+                                    c.pending_initial_maximize = false;
+                                }
+                            } else if c.pending_initial_maximize {
+                                if window.is_maximized() {
+                                    c.pending_initial_maximize = false;
+                                    c.initial_max_deadline = None;
+                                    c.window_maximized = true;
+                                } else if c
+                                    .initial_max_deadline
+                                    .is_some_and(|d| Instant::now() >= d)
+                                {
+                                    c.pending_initial_maximize = false;
+                                    c.initial_max_deadline = None;
+                                }
+                            } else {
+                                let maximized = window.is_maximized();
+                                let minimized = window.is_minimized();
+                                c.window_maximized = maximized;
+                                if !maximized && !minimized {
+                                    let pos = window.position();
+                                    if pos.x > -16000
+                                        && pos.y > -16000
+                                        && pos.x < 32000
+                                        && pos.y < 32000
+                                    {
+                                        c.last_normal_x = Some(pos.x);
+                                        c.last_normal_y = Some(pos.y);
+                                    }
+                                    let inner = window.size();
+                                    let sf = window.scale_factor().max(1.0);
+                                    let lw = (inner.width as f32 / sf).round() as i32;
+                                    let lh = (inner.height as f32 / sf).round() as i32;
+                                    if lw >= 760 && lh >= 540 {
+                                        c.last_normal_width = lw;
+                                        c.last_normal_height = lh;
+                                    }
+                                }
+                                do_autosave = true;
+                            }
+                        }
+                        if do_autosave {
+                            let ui_w = ui.as_weak();
+                            let cr = ctrl_rc.clone();
+                            ctrl_rc.borrow_mut().schedule_autosave(ui_w, cr);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            EventResult::Propagate
+        });
+    }
+
+    // Close handler: confirm if active encode is running, else persist geometry cleanly
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_weak = Rc::downgrade(&ctrl);
+        ui.window().on_close_requested(move || {
+            let (Some(ui), Some(ctrl_rc)) = (ui_weak.upgrade(), ctrl_weak.upgrade()) else {
+                return CloseRequestResponse::HideWindow;
+            };
+            let is_running = ctrl_rc.borrow().engine.lock().unwrap().is_running;
+            let force = ctrl_rc.borrow().allow_close_now;
+            if is_running && !force {
+                ui.global::<RunnerState>().set_modal_kind(2);
+                return CloseRequestResponse::KeepWindowShown;
+            }
+            let mut c = ctrl_rc.borrow_mut();
+            c.autosave_timer.stop();
+            c.poll_timer.stop();
+            c.copy_timer.stop();
+            c.ipc_timer.stop();
+            c.save_settings_synced();
+            CloseRequestResponse::HideWindow
+        });
+    }
+
+    // --- UI Callbacks ---
+    let st = ui.global::<RunnerState>();
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_toggle_theme(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut c = ctrl_rc.borrow_mut();
+            c.settings.theme = if c.settings.theme == "dark" {
+                "light".to_string()
+            } else {
+                "dark".to_string()
+            };
+            c.save_settings_synced();
+            c.apply_theme_and_binaries(&ui);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_open_settings(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let c = ctrl_rc.borrow();
+            let st_g = ui.global::<RunnerState>();
+            st_g.set_dlg_ffmpeg_path(c.settings.ffmpeg_path.clone().into());
+            st_g.set_dlg_ffprobe_path(c.settings.ffprobe_path.clone().into());
+            st_g.set_modal_kind(1);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        st.on_browse_ffmpeg(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Some(p) = rfd::FileDialog::new().pick_file() {
+                ui.global::<RunnerState>()
+                    .set_dlg_ffmpeg_path(p.to_string_lossy().into_owned().into());
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        st.on_browse_ffprobe(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Some(p) = rfd::FileDialog::new().pick_file() {
+                ui.global::<RunnerState>()
+                    .set_dlg_ffprobe_path(p.to_string_lossy().into_owned().into());
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_save_settings(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let st_g = ui.global::<RunnerState>();
+            {
+                let mut c = ctrl_rc.borrow_mut();
+                let ff = st_g.get_dlg_ffmpeg_path().trim().to_string();
+                let fp = st_g.get_dlg_ffprobe_path().trim().to_string();
+                c.settings.ffmpeg_path = if ff.is_empty() {
+                    "ffmpeg".to_string()
+                } else {
+                    ff
+                };
+                c.settings.ffprobe_path = if fp.is_empty() {
+                    "ffprobe".to_string()
+                } else {
+                    fp
+                };
+                c.save_settings_synced();
+                c.apply_theme_and_binaries(&ui);
+            }
+            st_g.set_modal_kind(0);
+            sync_runner_ui(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_load_script(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Some(p) = rfd::FileDialog::new()
+                .add_filter("Command Scripts", &["ps1", "bat", "cmd", "sh", "txt"])
+                .pick_file()
+            {
+                match std::fs::read_to_string(&p) {
+                    Ok(content) => {
+                        load_commands_from_text(
+                            &ui,
+                            &ctrl_rc,
+                            content,
+                            Some("Loaded script into command box."),
+                        );
+                    }
+                    Err(e) => {
+                        let engine = ctrl_rc.borrow().engine.clone();
+                        engine.lock().unwrap().banner =
+                            Some((2, format!("Failed to read script '{}': {e}", p.display())));
+                        sync_runner_ui(&ui, &ctrl_rc);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_parse_queue(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ctrl_rc.borrow().parse_command_box_into_queue(&ui, true);
+            sync_runner_ui(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_commands_edited(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ctrl_rc.borrow().parse_command_box_into_queue(&ui, false);
+            sync_runner_ui(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_clear_commands(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if ctrl_rc.borrow().engine.lock().unwrap().is_running {
+                return;
+            }
+            ui.global::<RunnerState>().set_commands_text("".into());
+            ctrl_rc.borrow().parse_command_box_into_queue(&ui, true);
+            sync_runner_ui(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_start_encode(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let c = ctrl_rc.borrow();
+                if c.engine.lock().unwrap().is_running {
+                    return;
+                }
+                c.parse_command_box_into_queue(&ui, true);
+                let job_empty = c.engine.lock().unwrap().jobs.is_empty();
+                if job_empty {
+                    sync_runner_ui(&ui, &ctrl_rc);
+                    return;
+                }
+            }
+            start_worker_thread(ui.as_weak(), &ctrl_rc);
+            sync_runner_ui(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_pause_encode(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let engine = ctrl_rc.borrow().engine.clone();
+            let pid_opt = {
+                let eng = engine.lock().unwrap();
+                if eng.is_running && !eng.is_paused {
+                    eng.active_pid
+                } else {
+                    None
+                }
+            };
+            if let Some(pid) = pid_opt {
+                match os_proc::suspend_pid(pid) {
+                    Ok(()) => {
+                        let mut eng = engine.lock().unwrap();
+                        eng.is_paused = true;
+                        eng.pause_started_at = Some(Instant::now());
+                        if let Some(jidx) = eng.current_job_idx {
+                            if let Some(j) = eng.jobs.get_mut(jidx) {
+                                j.status = JobStatus::Paused;
+                            }
+                        }
+                        eng.jobs_revision += 1;
+                        eng.overall_badge = (2, "Paused".to_string());
+                        eng.console.push_line("--- FFmpeg paused ---");
+                        eng.console_revision += 1;
+                    }
+                    Err(e) => {
+                        let mut eng = engine.lock().unwrap();
+                        eng.banner = Some((2, format!("Pause failed: {e}")));
+                    }
+                }
+            }
+            sync_runner_ui(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_continue_encode(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let engine = ctrl_rc.borrow().engine.clone();
+            let pid_opt = {
+                let eng = engine.lock().unwrap();
+                if eng.is_running && eng.is_paused {
+                    eng.active_pid
+                } else {
+                    None
+                }
+            };
+            if let Some(pid) = pid_opt {
+                match os_proc::resume_pid(pid) {
+                    Ok(()) => {
+                        let mut eng = engine.lock().unwrap();
+                        eng.is_paused = false;
+                        if let Some(ps) = eng.pause_started_at.take() {
+                            eng.paused_accumulated += ps.elapsed();
+                        }
+                        let total = eng.jobs.len();
+                        let cur = eng.current_job_idx.unwrap_or(0);
+                        if let Some(j) = eng.jobs.get_mut(cur) {
+                            j.status = JobStatus::Running;
+                        }
+                        eng.jobs_revision += 1;
+                        eng.overall_badge = (1, format!("Running · {}/{}", cur + 1, total));
+                        eng.console.push_line("--- FFmpeg resumed ---");
+                        eng.console_revision += 1;
+                    }
+                    Err(e) => {
+                        let mut eng = engine.lock().unwrap();
+                        eng.banner = Some((2, format!("Continue failed: {e}")));
+                    }
+                }
+            }
+            sync_runner_ui(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_skip_file(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let pid_opt = {
+                let c = ctrl_rc.borrow();
+                c.skip_flag.store(true, Ordering::SeqCst);
+                let pid = c.engine.lock().unwrap().active_pid;
+                pid
+            };
+            if let Some(pid) = pid_opt {
+                os_proc::terminate_pid(pid);
+            }
+            sync_runner_ui(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_cancel_encode(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let pid_opt = {
+                let c = ctrl_rc.borrow();
+                c.cancel_flag.store(true, Ordering::SeqCst);
+                let pid = c.engine.lock().unwrap().active_pid;
+                pid
+            };
+            if let Some(pid) = pid_opt {
+                os_proc::terminate_pid(pid);
+            }
+            sync_runner_ui(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ctrl_rc = ctrl.clone();
+        st.on_open_output_folder(move || {
+            let out_opt = ctrl_rc
+                .borrow()
+                .engine
+                .lock()
+                .unwrap()
+                .last_output_path
+                .clone();
+            if let Some(out) = out_opt {
+                let path = Path::new(&out);
+                let dir = if path.is_dir() {
+                    path.to_path_buf()
+                } else {
+                    path.parent().unwrap_or(Path::new(".")).to_path_buf()
+                };
+                if dir.exists() {
+                    #[cfg(windows)]
+                    {
+                        let normalized = dir.to_string_lossy().replace('/', "\\");
+                        let _ = Command::new("explorer").arg(normalized).spawn();
+                    }
+                    #[cfg(unix)]
+                    {
+                        let _ = Command::new("xdg-open").arg(&dir).spawn();
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let ctrl_rc = ctrl.clone();
+        st.on_auto_scroll_changed(move |checked| {
+            let mut c = ctrl_rc.borrow_mut();
+            c.settings.auto_scroll = checked;
+            c.save_settings_synced();
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_clear_log(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut c = ctrl_rc.borrow_mut();
+                {
+                    let mut eng = c.engine.lock().unwrap();
+                    eng.console.clear();
+                    eng.console_revision += 1;
+                }
+                c.last_rendered_console_rev = u64::MAX;
+            }
+            sync_runner_ui(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_copy_log(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let st_g = ui.global::<RunnerState>();
+            let text = st_g.get_console_text().to_string();
+            if text.is_empty() {
+                return;
+            }
+            match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(text)) {
+                Ok(()) => {
+                    st_g.set_copy_log_text("Copied!".into());
+                    let ui_w = ui.as_weak();
+                    ctrl_rc.borrow().copy_timer.start(
+                        TimerMode::SingleShot,
+                        Duration::from_millis(1500),
+                        move || {
+                            if let Some(u) = ui_w.upgrade() {
+                                u.global::<RunnerState>()
+                                    .set_copy_log_text("Copy Log".into());
+                            }
+                        },
+                    );
+                }
+                Err(e) => {
+                    let engine = ctrl_rc.borrow().engine.clone();
+                    engine.lock().unwrap().banner = Some((2, format!("Clipboard error: {e}")));
+                    sync_runner_ui(&ui, &ctrl_rc);
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_save_log(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let text = ui.global::<RunnerState>().get_console_text().to_string();
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Log File", &["log", "txt"])
+                .set_file_name("ffsake_runner.log")
+                .save_file()
+            {
+                if let Err(e) = std::fs::write(&path, text) {
+                    let engine = ctrl_rc.borrow().engine.clone();
+                    engine.lock().unwrap().banner =
+                        Some((2, format!("Failed to save log '{}': {e}", path.display())));
+                    sync_runner_ui(&ui, &ctrl_rc);
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_apply_pending_ipc(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let pending = ctrl_rc.borrow_mut().pending_ipc_commands.take();
+            if let Some(cmd) = pending {
+                load_commands_from_text(
+                    &ui,
+                    &ctrl_rc,
+                    cmd,
+                    Some("Loaded staged command(s) from FFsake."),
+                );
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_dismiss_pending_ipc(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ctrl_rc.borrow_mut().pending_ipc_commands = None;
+            ui.global::<RunnerState>().set_pending_ipc_visible(false);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_confirm_force_close(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let (pid_opt, engine) = {
+                let mut c = ctrl_rc.borrow_mut();
+                c.allow_close_now = true;
+                c.cancel_flag.store(true, Ordering::SeqCst);
+                c.autosave_timer.stop();
+                c.poll_timer.stop();
+                c.copy_timer.stop();
+                c.ipc_timer.stop();
+                c.save_settings_synced();
+                let pid = c.engine.lock().unwrap().active_pid;
+                (pid, c.engine.clone())
+            };
+            if let Some(pid) = pid_opt {
+                os_proc::terminate_pid(pid);
+            }
+            for _ in 0..10 {
+                if !engine.lock().unwrap().is_running {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            ui.global::<RunnerState>().set_modal_kind(0);
+            let _ = ui.hide();
+        });
+    }
+
+    ui.run()?;
+    Ok(())
+}

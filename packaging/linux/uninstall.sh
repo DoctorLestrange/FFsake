@@ -10,7 +10,9 @@ else
 fi
 
 rm -f "${BIN_DIR}/ffsake" \
+      "${BIN_DIR}/ffsake-runner" \
       "${DATA_DIR}/applications/ffsake.desktop" \
+      "${DATA_DIR}/applications/ffsake-runner.desktop" \
       "${DATA_DIR}/icons/hicolor/scalable/apps/ffsake.svg" \
       "${DATA_DIR}/icons/hicolor/512x512/apps/ffsake.png"
 

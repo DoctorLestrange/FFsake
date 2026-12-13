@@ -342,6 +342,35 @@ impl PersistenceManager {
         Self::write_atomic(&self.settings_file, &json)
     }
 
+    pub fn runner_settings_file(&self) -> PathBuf {
+        self.config_dir.join("runner_settings.json")
+    }
+
+    pub fn load_runner_settings(&self) -> crate::models::RunnerSettings {
+        let path = self.runner_settings_file();
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(parsed) = serde_json::from_str::<crate::models::RunnerSettings>(&raw) {
+                return parsed.normalized();
+            }
+        }
+        let main = self.load_settings();
+        crate::models::RunnerSettings {
+            theme: main.theme,
+            ffmpeg_path: main.ffmpeg_path,
+            ffprobe_path: main.ffprobe_path,
+            ..Default::default()
+        }
+        .normalized()
+    }
+
+    pub fn save_runner_settings(
+        &self,
+        settings: &crate::models::RunnerSettings,
+    ) -> std::io::Result<()> {
+        let json = serde_json::to_string_pretty(settings).map_err(std::io::Error::other)?;
+        Self::write_atomic(&self.runner_settings_file(), &json)
+    }
+
     pub fn load_custom_profiles(&self) -> Vec<Profile> {
         let Ok(raw) = std::fs::read_to_string(&self.profiles_file) else {
             return Vec::new();

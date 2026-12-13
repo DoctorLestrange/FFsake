@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.2.1"
+  #define AppVersion "0.3.0"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\..\release-artifacts"
@@ -43,11 +43,13 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\..\target\release\ffsake.exe"; DestDir: "{app}"; DestName: "FFsake.exe"; Flags: ignoreversion
+Source: "..\..\target\release\ffsake-runner.exe"; DestDir: "{app}"; DestName: "ffsake-runner.exe"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\FFsake"; Filename: "{app}\FFsake.exe"
+Name: "{group}\FFsake Runner"; Filename: "{app}\ffsake-runner.exe"
 Name: "{group}\Uninstall FFsake"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\FFsake"; Filename: "{app}\FFsake.exe"; Tasks: desktopicon
 

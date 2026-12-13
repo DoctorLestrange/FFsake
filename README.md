@@ -5,7 +5,7 @@
 
   <p>
     <a href="https://github.com/DoctorLestrange/FFsake/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-cargo%20test-3a3a3a?style=flat-square" alt="CI" /></a>
-    <a href="https://github.com/DoctorLestrange/FFsake/releases"><img src="https://img.shields.io/badge/release-v0.2.1-D98A3C?style=flat-square" alt="Release v0.2.1" /></a>
+    <a href="https://github.com/DoctorLestrange/FFsake/releases"><img src="https://img.shields.io/badge/release-v0.3.0-D98A3C?style=flat-square" alt="Release v0.3.0" /></a>
     <img src="https://img.shields.io/badge/rust-stable-3a3a3a?style=flat-square" alt="Rust" />
     <img src="https://img.shields.io/badge/UI-Slint-3a3a3a?style=flat-square" alt="Slint" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3a3a3a?style=flat-square" alt="MIT License" /></a>
@@ -31,20 +31,21 @@
 - **Real-Time Validation**: Catches same-file overwrite errors, container/codec mismatches, invalid timestamps/FPS, unsupported Opus sample rates, and stream-copy vs. filter conflicts.
 - **Multi-Shell Output**: Proper quoting and line-continuation for **PowerShell**, **CMD**, and **Bash / Zsh**, clipboard copy, and script export (`.ps1`, `.bat`, `.sh`).
 - **Multi-File Batch Queue**: Select or drop multiple media files together, inspect individual streams in the queue, configure a shared suffix/output folder, and construct batch commands with per-file scaling and validation.
+- **Standalone Single-Instance Command Runner (`FFsake Runner`)**: Click **Run in Runner** from FFsake or launch `ffsake-runner` independently to execute generated or custom FFmpeg commands in a detached process with strict single-instance enforcement, dual progress bars (current file + total queue), live console output (`Auto-scroll`, copy, save log), real process **Pause / Continue** (`NtSuspendProcess` / `SIGSTOP`), **Skip File**, and **Cancel**.
 - **Persistent Profiles, Window Geometry & Dual Themes**: 9 built-in profiles, custom saved profiles, persistent settings/config and window maximized/size/position state across launches, restore-defaults options, pure neutral **Dark Graphite** (zero blue tint), and eye-friendly **Soft Off-White** light mode.
 
 ---
 
-## Download Standalone App (`v0.2.1`)
+## Download Standalone App (`v0.3.0`)
 
 Prebuilt native installers and portable archives (requiring **no Rust or external UI libraries**) are available on the [**Releases**](https://github.com/DoctorLestrange/FFsake/releases) page:
 
 | Platform | Download | Notes |
 | --- | --- | --- |
-| **Windows Installer (x64)** | `FFsake-v0.2.1-windows-x64-setup.exe` | Standard Windows installer (Start Menu shortcut + uninstaller) |
-| **Windows Portable (x64)** | `FFsake-v0.2.1-windows-x64.zip` | Extract and launch `FFsake.exe` |
-| **Linux Package (Debian / Ubuntu x64)** | `FFsake-v0.2.1-linux-x64.deb` | Install via `sudo apt install ./FFsake-v0.2.1-linux-x64.deb` |
-| **Linux Portable / Script Installer (x64)** | `FFsake-v0.2.1-linux-x64.tar.gz` | Run `./FFsake` or `./install.sh` for desktop integration |
+| **Windows Installer (x64)** | `FFsake-v0.3.0-windows-x64-setup.exe` | Standard Windows installer (`FFsake.exe` + `ffsake-runner.exe`, Start Menu shortcuts & uninstaller) |
+| **Windows Portable (x64)** | `FFsake-v0.3.0-windows-x64.zip` | Extract and launch `FFsake.exe` or `ffsake-runner.exe` |
+| **Linux Package (Debian / Ubuntu x64)** | `FFsake-v0.3.0-linux-x64.deb` | Install via `sudo apt install ./FFsake-v0.3.0-linux-x64.deb` |
+| **Linux Portable / Script Installer (x64)** | `FFsake-v0.3.0-linux-x64.tar.gz` | Run `./FFsake`, `./ffsake-runner`, or `./install.sh` for desktop integration |
 
 > **FFmpeg Requirement:** FFsake uses `ffmpeg` and `ffprobe` on your system `PATH` (or placed next to the `FFsake` executable, or configured under **Settings**).
 
@@ -86,13 +87,17 @@ cargo test
 │   ├── sidebar.slint            # Input drop zone, ffprobe inspector & output target
 │   ├── tabs.slint               # Video (w/ scaling), Audio, Filters, Trim & Mux, Advanced
 │   ├── dialogs.slint            # Save Profile, Settings & Confirmation modals
-│   └── main.slint               # MainWindow layout & sticky command dock
+│   ├── main.slint               # MainWindow layout & sticky command dock
+│   └── runner.slint             # Standalone FFsake Runner layout & progress/console UI
 ├── src/
 │   ├── lib.rs                   # Library exports & app constants
-│   ├── main.rs                  # Slint controller, winit drag-drop & async ffprobe
+│   ├── main.rs                  # FFsake Slint controller, winit drag-drop & async ffprobe
+│   ├── bin/runner.rs            # Detached single-instance FFsake Runner & process executor
 │   ├── models.rs                # Config, stream & settings structs
 │   ├── ffprobe.rs               # Cancellable ffprobe runner & JSON parser
 │   ├── command_builder.rs       # FFmpeg command generator, validator & shell quoter
+│   ├── runner_core.rs           # Shell-aware FFmpeg command parser, progress & console buffer
+│   ├── single_instance.rs       # OS mutex/flock single-instance guard & local IPC handoff
 │   └── persistence.rs           # Persistent settings, profiles & restore defaults
 └── tests/                       # Unit, persistence & real FFmpeg integration tests
 ```

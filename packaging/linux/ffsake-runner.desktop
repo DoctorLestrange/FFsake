@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=FFsake Runner
+GenericName=FFmpeg Batch Executor
+Comment=Standalone single-instance FFmpeg batch queue runner and console monitor
+Exec=/usr/bin/ffsake-runner
+Icon=ffsake
+Terminal=false
+Categories=AudioVideo;AudioVideoEditing;Video;
+Keywords=ffmpeg;runner;queue;batch;transcode;encode;
+StartupNotify=true
+StartupWMClass=ffsake-runner

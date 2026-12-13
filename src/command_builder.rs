@@ -1105,8 +1105,10 @@ pub fn build_video_filtergraph(
         let cx = f.crop_x.trim();
         let cy = f.crop_y.trim();
         if !cw.is_empty() && !ch.is_empty() {
-            if !cx.is_empty() && !cy.is_empty() {
-                filters.push(format!("crop={cw}:{ch}:{cx}:{cy}"));
+            if !cx.is_empty() || !cy.is_empty() {
+                let x_val = if cx.is_empty() { "0" } else { cx };
+                let y_val = if cy.is_empty() { "0" } else { cy };
+                filters.push(format!("crop={cw}:{ch}:{x_val}:{y_val}"));
             } else {
                 filters.push(format!("crop={cw}:{ch}"));
             }
@@ -1495,14 +1497,21 @@ fn build_video_codec_args(
         _ => {}
     }
 
-    if matches!(rc, "crf" | "cq" | "vbr") && v.maxrate_kbps > 0 {
-        args.extend(["-maxrate".to_string(), format!("{}k", v.maxrate_kbps)]);
-        let buf = if v.bufsize_kbps > 0 {
-            v.bufsize_kbps
-        } else {
-            v.maxrate_kbps * 2
-        };
-        args.extend(["-bufsize".to_string(), format!("{buf}k")]);
+    if matches!(rc, "crf" | "cq" | "vbr") {
+        if v.maxrate_kbps > 0 {
+            args.extend(["-maxrate".to_string(), format!("{}k", v.maxrate_kbps)]);
+            let buf = if v.bufsize_kbps > 0 {
+                v.bufsize_kbps
+            } else {
+                v.maxrate_kbps * 2
+            };
+            args.extend(["-bufsize".to_string(), format!("{buf}k")]);
+        } else if v.bufsize_kbps > 0 {
+            messages.push(ValidationMessage::new(
+                MessageLevel::Info,
+                "Set Bitrate Cap Maxrate > 0 kb/s to emit VBV -maxrate/-bufsize flags.",
+            ));
+        }
     }
 
     if !v.pix_fmt.is_empty() && v.codec != "gif" {

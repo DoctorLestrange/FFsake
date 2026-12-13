@@ -269,15 +269,27 @@ export component FSpin inherits Rectangle {
     callback value-changed(int);
 
     property <string> draft_text: root.value;
+    property <bool> editing_internal: false;
 
     changed value => {
-        if !input.has-focus {
+        if !root.editing_internal {
             root.draft_text = root.value;
         }
     }
 
     function commit_draft() {
         if root.draft_text == "" || root.draft_text == "-" {
+            if root.minimum <= 0 && root.value != 0 {
+                let zero = clamp(0, root.minimum, root.maximum);
+                root.value = zero;
+                root.draft_text = zero;
+                root.value-changed(zero);
+            } else {
+                root.draft_text = root.value;
+            }
+            return;
+        }
+        if !root.draft_text.is-float() {
             root.draft_text = root.value;
             return;
         }
@@ -361,13 +373,24 @@ export component FSpin inherits Rectangle {
                         }
                     }
                     edited => {
-                        if self.text != "" && self.text != "-" {
+                        root.editing_internal = true;
+                        if self.text == "" {
+                            if root.minimum <= 0 {
+                                let zero = clamp(0, root.minimum, root.maximum);
+                                if zero != root.value {
+                                    root.value = zero;
+                                    root.value-changed(zero);
+                                }
+                            }
+                        } else if self.text != "-" && self.text.is-float() {
                             let parsed = Math.round(self.text.to-float());
-                            if parsed >= root.minimum && parsed <= root.maximum && parsed != root.value {
-                                root.value = parsed;
-                                root.value-changed(parsed);
+                            let clamped = clamp(parsed, root.minimum, root.maximum);
+                            if clamped != root.value {
+                                root.value = clamped;
+                                root.value-changed(clamped);
                             }
                         }
+                        root.editing_internal = false;
                     }
                     accepted => {
                         root.commit_draft();

@@ -50,7 +50,7 @@ export component MainWindow inherits Window {
                         color: Theme.text_primary;
                     }
                     Text {
-                        text: "FFmpeg Studio · v0.2.1";
+                        text: "FFmpeg Studio · v0.3.0";
                         font-size: 10.5px;
                         color: Theme.text_muted;
                     }
@@ -350,6 +350,14 @@ export component MainWindow inherits Window {
                             text: "Export Script...";
                             enabled: AppState.command_actions_enabled;
                             clicked => { AppState.export_script(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        FButton {
+                            text: "Run in Runner";
+                            enabled: AppState.command_actions_enabled;
+                            clicked => { AppState.run_in_runner(); }
                         }
                     }
                     VerticalLayout {

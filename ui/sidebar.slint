@@ -351,7 +351,7 @@ export component Sidebar inherits Rectangle {
                         horizontal-stretch: 1;
                         text <=> AppState.output_path;
                         placeholder: "Output file path...";
-                        edited(_) => { AppState.config_changed(); }
+                        edited(t) => { AppState.output_text_edited(t); }
                     }
                     FButton {
                         text: "Save As...";

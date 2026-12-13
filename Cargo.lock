@@ -1251,10 +1251,11 @@ dependencies = [
 
 [[package]]
 name = "ffsake"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "dirs",
+ "libc",
  "rfd",
  "serde",
  "serde_json",
