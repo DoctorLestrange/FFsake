@@ -39,7 +39,8 @@ CloseApplications=yes
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "Create a &desktop shortcut for FFsake"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "runnerdesktopicon"; Description: "Create a desktop shortcut for FFsake &Runner"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
 Source: "..\..\target\release\ffsake.exe"; DestDir: "{app}"; DestName: "FFsake.exe"; Flags: ignoreversion
@@ -48,10 +49,11 @@ Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\FFsake"; Filename: "{app}\FFsake.exe"
-Name: "{group}\FFsake Runner"; Filename: "{app}\ffsake-runner.exe"
+Name: "{group}\FFsake"; Filename: "{app}\FFsake.exe"; Comment: "FFsake - FFmpeg Command Studio"
+Name: "{group}\FFsake Runner"; Filename: "{app}\ffsake-runner.exe"; Comment: "FFsake Runner - Standalone FFmpeg Batch Executor"
 Name: "{group}\Uninstall FFsake"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\FFsake"; Filename: "{app}\FFsake.exe"; Tasks: desktopicon
+Name: "{autodesktop}\FFsake"; Filename: "{app}\FFsake.exe"; Tasks: desktopicon; Comment: "FFsake - FFmpeg Command Studio"
+Name: "{autodesktop}\FFsake Runner"; Filename: "{app}\ffsake-runner.exe"; Tasks: runnerdesktopicon; Comment: "FFsake Runner - Standalone FFmpeg Batch Executor"
 
 [Run]
 Filename: "{app}\FFsake.exe"; Description: "{cm:LaunchProgram,FFsake}"; Flags: nowait postinstall skipifsilent
