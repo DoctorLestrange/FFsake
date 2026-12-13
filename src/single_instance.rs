@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IpcHandoffMessage {
@@ -46,6 +46,7 @@ mod platform {
     use super::*;
     use std::ffi::c_void;
     use std::net::{TcpListener, TcpStream};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     const ERROR_ALREADY_EXISTS: u32 = 183;
 
