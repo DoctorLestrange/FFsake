@@ -1537,7 +1537,8 @@ pub fn validate_and_build(
     probe: Option<&ProbeResult>,
     ffmpeg_executable: &str,
     shell: ShellStyle,
-    multiline: bool,
+    multiline_commands: bool,
+    break_command: bool,
 ) -> BuildResult {
     let mut messages = Vec::new();
     let container_spec = find_container_spec(&config.container);
@@ -2066,24 +2067,26 @@ pub fn validate_and_build(
         cmd2.extend(input_args);
         cmd2.extend(assemble_output(Some(2)));
 
-        let s1 = format_command(&cmd1, shell, multiline);
-        let s2 = format_command(&cmd2, shell, multiline);
+        let s1 = format_command(&cmd1, shell, break_command);
+        let s2 = format_command(&cmd2, shell, break_command);
         commands.push(cmd1);
         commands.push(cmd2);
         if shell == ShellStyle::PowerShell {
-            if multiline {
+            if multiline_commands {
                 format!("{s1}\nif ($?) {{\n{s2}\n}}")
             } else {
                 format!("{s1}; if ($?) {{ {s2} }}")
             }
-        } else {
+        } else if multiline_commands {
             format!("{s1} &&\n{s2}")
+        } else {
+            format!("{s1} && {s2}")
         }
     } else {
         let mut cmd = global_args;
         cmd.extend(input_args);
         cmd.extend(assemble_output(None));
-        let s = format_command(&cmd, shell, multiline);
+        let s = format_command(&cmd, shell, break_command);
         commands.push(cmd);
         s
     };
@@ -2157,16 +2160,31 @@ pub fn validate_and_build_batch(
     batch: &BatchBuildOptions<'_>,
     ffmpeg_executable: &str,
     shell: ShellStyle,
-    multiline: bool,
+    multiline_commands: bool,
+    break_command: bool,
 ) -> BuildResult {
     if batch.inputs.is_empty() {
-        return validate_and_build(config, None, ffmpeg_executable, shell, multiline);
+        return validate_and_build(
+            config,
+            None,
+            ffmpeg_executable,
+            shell,
+            multiline_commands,
+            break_command,
+        );
     }
     if batch.inputs.len() == 1 {
         let mut single = config.clone();
         single.input_path = batch.inputs[0].clone();
         let probe = batch.probes.get(&single.input_path);
-        return validate_and_build(&single, probe, ffmpeg_executable, shell, multiline);
+        return validate_and_build(
+            &single,
+            probe,
+            ffmpeg_executable,
+            shell,
+            multiline_commands,
+            break_command,
+        );
     }
 
     let container_spec = find_container_spec(&config.container);
@@ -2215,7 +2233,14 @@ pub fn validate_and_build_batch(
         item_cfg.input_path = trimmed_in.to_string();
         item_cfg.output_path = candidate_out;
         let probe = batch.probes.get(trimmed_in);
-        let item_res = validate_and_build(&item_cfg, probe, ffmpeg_executable, shell, multiline);
+        let item_res = validate_and_build(
+            &item_cfg,
+            probe,
+            ffmpeg_executable,
+            shell,
+            multiline_commands,
+            break_command,
+        );
 
         commands.extend(item_res.commands);
         formatted_items.push(item_res.formatted_command);
@@ -2273,8 +2298,12 @@ pub fn validate_and_build_batch(
     );
     messages.push(count_msg);
 
-    let formatted_command = if multiline {
-        formatted_items.join("\n\n")
+    let formatted_command = if multiline_commands {
+        if break_command {
+            formatted_items.join("\n\n")
+        } else {
+            formatted_items.join("\n")
+        }
     } else if shell == ShellStyle::PowerShell {
         formatted_items.join("; ")
     } else if config.trim_mux.overwrite == "skip" {

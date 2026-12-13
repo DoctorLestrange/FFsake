@@ -154,9 +154,11 @@ export component FCheck inherits Rectangle {
     in-out property <bool> checked: false;
     in property <string> text: "";
     in property <bool> enabled: true;
+    in property <bool> wrap_label: true;
     callback toggled(bool);
 
     min-height: 26px;
+    horizontal-stretch: root.wrap_label ? 1 : 0;
     background: transparent;
 
     ta := TouchArea {
@@ -207,8 +209,8 @@ export component FCheck inherits Rectangle {
             font-size: 12.5px;
             color: root.enabled ? Theme.text_primary : Theme.text_muted;
             vertical-alignment: center;
-            wrap: word-wrap;
-            horizontal-stretch: 1;
+            wrap: root.wrap_label ? TextWrap.word-wrap : TextWrap.no-wrap;
+            horizontal-stretch: root.wrap_label ? 1 : 0;
         }
     }
 }

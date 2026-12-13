@@ -141,8 +141,16 @@ export component ModalOverlay inherits Rectangle {
                     label-width: 142px;
                     label: "";
                     FCheck {
-                        text: "Format generated commands across multiple lines";
+                        text: "Separate multiple commands across lines (Multi-line)";
                         checked <=> AppState.dlg_multiline;
+                    }
+                }
+                FFormRow {
+                    label-width: 142px;
+                    label: "";
+                    FCheck {
+                        text: "Break individual command flags across lines (Break Command)";
+                        checked <=> AppState.dlg_break_command;
                     }
                 }
                 FFormRow {

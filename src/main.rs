@@ -173,6 +173,8 @@ struct AppController {
     last_normal_x: Option<i32>,
     last_normal_y: Option<i32>,
     window_maximized: bool,
+    pending_initial_maximize: bool,
+    initial_max_deadline: Option<std::time::Instant>,
     monitor_bounds_checked: bool,
 
     // Dynamic combo key lists mirroring current UI dropdowns
@@ -224,6 +226,8 @@ impl AppController {
             last_normal_x,
             last_normal_y,
             window_maximized,
+            pending_initial_maximize: window_maximized,
+            initial_max_deadline: None,
             monitor_bounds_checked: false,
             video_rc_keys: vec!["crf".into()],
             video_preset_keys: vec!["medium".into()],
@@ -313,6 +317,7 @@ impl AppController {
 
         st.set_shell_idx(find_key_idx(SHELL_KEYS, &self.settings.shell_style));
         st.set_multiline_command(self.settings.multiline_command);
+        st.set_break_command(self.settings.break_command);
         st.set_recent_files(to_model(self.settings.recent_files.iter().cloned()));
         st.set_batch_output_suffix(self.settings.default_output_suffix.clone().into());
     }
@@ -1221,6 +1226,7 @@ impl AppController {
                 &self.settings.ffmpeg_path,
                 shell,
                 st.get_multiline_command(),
+                st.get_break_command(),
             )
         } else {
             validate_and_build(
@@ -1229,6 +1235,7 @@ impl AppController {
                 &self.settings.ffmpeg_path,
                 shell,
                 st.get_multiline_command(),
+                st.get_break_command(),
             )
         };
 
@@ -1693,9 +1700,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .set_position(slint::PhysicalPosition::new(wx, wy));
             }
         }
-        if c.settings.window_maximized {
-            ui.window().set_maximized(true);
-        }
+        // NOTE: Do NOT call set_maximized(true) before ui.run(): on Windows, winit calls
+        // ShowWindow(SW_MAXIMIZE) inside CreateWindow before frame 0 is drawn, flashing an
+        // unrendered window then hiding it. Maximizing once visible avoids the startup flash.
     }
 
     if smoke_test {
@@ -1765,8 +1772,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         }
                                     });
                                 }
-                                if c.settings.window_maximized && !window.is_maximized() {
+                                if c.pending_initial_maximize && !window.is_maximized() {
+                                    c.initial_max_deadline =
+                                        Some(std::time::Instant::now() + Duration::from_secs(2));
                                     window.set_maximized(true);
+                                } else {
+                                    c.pending_initial_maximize = false;
+                                }
+                            } else if c.pending_initial_maximize {
+                                if window.is_maximized() {
+                                    c.pending_initial_maximize = false;
+                                    c.initial_max_deadline = None;
+                                    c.window_maximized = true;
+                                } else if c
+                                    .initial_max_deadline
+                                    .is_some_and(|d| std::time::Instant::now() >= d)
+                                {
+                                    c.pending_initial_maximize = false;
+                                    c.initial_max_deadline = None;
                                 }
                             } else {
                                 let maximized = window.is_maximized();
@@ -2457,6 +2480,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             st_g.set_dlg_theme_idx(if c.settings.theme == "light" { 1 } else { 0 });
             st_g.set_dlg_shell_idx(find_key_idx(SHELL_KEYS, &c.settings.shell_style));
             st_g.set_dlg_multiline(c.settings.multiline_command);
+            st_g.set_dlg_break_command(c.settings.break_command);
             st_g.set_dlg_suffix(c.settings.default_output_suffix.clone().into());
             st_g.set_modal_kind(2);
         });
@@ -2524,6 +2548,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             c.settings.shell_style = key_at(SHELL_KEYS, st_g.get_dlg_shell_idx()).to_string();
             c.settings.multiline_command = st_g.get_dlg_multiline();
+            c.settings.break_command = st_g.get_dlg_break_command();
             c.settings.default_output_suffix = if suf.is_empty() {
                 "_encoded".into()
             } else {
@@ -2775,6 +2800,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = ui_weak.upgrade() else { return };
             let mut c = ctrl_rc.borrow_mut();
             c.settings.multiline_command = checked;
+            let _ = c.persistence.save_settings(&c.settings);
+            c.rebuild_command(&ui);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_break_command_changed(move |checked| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut c = ctrl_rc.borrow_mut();
+            c.settings.break_command = checked;
             let _ = c.persistence.save_settings(&c.settings);
             c.rebuild_command(&ui);
         });

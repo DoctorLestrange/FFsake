@@ -223,6 +223,7 @@ export global AppState {
     in-out property <[string]> shell_labels: ["PowerShell", "CMD", "Bash / Zsh"];
     in-out property <int> shell_idx: 0;
     in-out property <bool> multiline_command: true;
+    in-out property <bool> break_command: false;
     in-out property <string> generated_command: "";
     in-out property <bool> command_actions_enabled: true;
     in-out property <string> copy_button_text: "Copy Command";
@@ -238,6 +239,7 @@ export global AppState {
     in-out property <int> dlg_theme_idx: 0;
     in-out property <int> dlg_shell_idx: 0;
     in-out property <bool> dlg_multiline: true;
+    in-out property <bool> dlg_break_command: false;
     in-out property <string> dlg_suffix: "_encoded";
 
     // --- Callbacks ---
@@ -288,6 +290,7 @@ export global AppState {
     callback probe_ready();
     callback shell_changed(int);
     callback multiline_changed(bool);
+    callback break_command_changed(bool);
     callback copy_command();
     callback export_script();
 }

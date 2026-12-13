@@ -2,6 +2,14 @@
 
 All notable changes to **FFsake** will be documented in this file.
 
+## [0.2.1] - 2026-12-13
+
+### Fixed
+- Eliminated the brief startup flash on Windows when relaunching maximized by deferring `set_maximized(true)` until the first visible rendered frame instead of triggering `SW_MAXIMIZE` before initialization.
+
+### Added
+- Added a dedicated **Break Command** toggle alongside **Multi-line**: **Break Command** breaks an individual FFmpeg command's flags across lines using shell line continuations, while **Multi-line** controls separating multiple commands (batch / 2-pass) across lines vs chaining with `;` / `&&`.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

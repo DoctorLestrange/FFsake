@@ -83,7 +83,7 @@ fn test_standard_h264_command_order() {
             ..Default::default()
         },
     };
-    let res = validate_and_build(&cfg, None, "ffmpeg", ShellStyle::PowerShell, false);
+    let res = validate_and_build(&cfg, None, "ffmpeg", ShellStyle::PowerShell, false, false);
     assert!(!res.has_errors());
     let cmd = &res.commands[0];
     let hw = cmd.iter().position(|x| x == "-hwaccel").unwrap();
@@ -131,8 +131,8 @@ fn test_codec_specific_flags() {
         },
         ..Default::default()
     };
-    let vp9_cmd =
-        &validate_and_build(&vp9_cfg, None, "ffmpeg", ShellStyle::PowerShell, true).commands[0];
+    let vp9_cmd = &validate_and_build(&vp9_cfg, None, "ffmpeg", ShellStyle::PowerShell, true, true)
+        .commands[0];
     assert!(vp9_cmd.contains(&"-crf".to_string()));
     assert!(vp9_cmd.windows(2).any(|w| w == ["-b:v", "0"]));
     assert!(vp9_cmd.contains(&"-row-mt".to_string()));
@@ -152,8 +152,8 @@ fn test_codec_specific_flags() {
         },
         ..Default::default()
     };
-    let nv_cmd =
-        &validate_and_build(&nv_cfg, None, "ffmpeg", ShellStyle::PowerShell, true).commands[0];
+    let nv_cmd = &validate_and_build(&nv_cfg, None, "ffmpeg", ShellStyle::PowerShell, true, true)
+        .commands[0];
     assert!(!nv_cmd.contains(&"-crf".to_string()));
     assert!(nv_cmd.windows(2).any(|w| w == ["-cq", "21"]));
     assert!(nv_cmd.windows(2).any(|w| w == ["-rc", "vbr"]));
@@ -180,16 +180,23 @@ fn test_two_pass_and_negative_multiline_pairing() {
         },
         ..Default::default()
     };
-    let res_ps = validate_and_build(&cfg, None, "ffmpeg", ShellStyle::PowerShell, true);
+    let res_ps = validate_and_build(&cfg, None, "ffmpeg", ShellStyle::PowerShell, true, true);
     assert_eq!(res_ps.commands.len(), 2);
     assert_eq!(res_ps.commands[0].last().unwrap(), "NUL");
     assert!(res_ps.formatted_command.contains("if ($?)"));
+    assert!(res_ps.formatted_command.contains("`\n"));
     assert!(res_ps.formatted_command.contains("-map_metadata -1"));
     assert!(res_ps.formatted_command.contains("-map_chapters -1"));
 
-    let res_bash = validate_and_build(&cfg, None, "ffmpeg", ShellStyle::Bash, false);
+    let res_ps_single_line =
+        validate_and_build(&cfg, None, "ffmpeg", ShellStyle::PowerShell, false, false);
+    assert!(res_ps_single_line.formatted_command.contains("; if ($?)"));
+    assert!(!res_ps_single_line.formatted_command.contains('\n'));
+
+    let res_bash = validate_and_build(&cfg, None, "ffmpeg", ShellStyle::Bash, false, false);
     assert_eq!(res_bash.commands[0].last().unwrap(), "/dev/null");
     assert!(res_bash.formatted_command.contains("&&"));
+    assert!(!res_bash.formatted_command.contains('\n'));
 }
 
 #[test]
@@ -199,7 +206,9 @@ fn test_same_path_fps_opus_gif_and_scaling_validations() {
         output_path: "sample.mp4".into(),
         ..Default::default()
     };
-    assert!(validate_and_build(&same, None, "ffmpeg", ShellStyle::PowerShell, true).has_errors());
+    assert!(
+        validate_and_build(&same, None, "ffmpeg", ShellStyle::PowerShell, true, false).has_errors()
+    );
 
     let bad_fps = EncodingConfig {
         input_path: "a.mp4".into(),
@@ -210,9 +219,15 @@ fn test_same_path_fps_opus_gif_and_scaling_validations() {
         },
         ..Default::default()
     };
-    assert!(
-        validate_and_build(&bad_fps, None, "ffmpeg", ShellStyle::PowerShell, true).has_errors()
-    );
+    assert!(validate_and_build(
+        &bad_fps,
+        None,
+        "ffmpeg",
+        ShellStyle::PowerShell,
+        true,
+        false
+    )
+    .has_errors());
 
     let opus_44k = EncodingConfig {
         input_path: "a.wav".into(),
@@ -226,12 +241,17 @@ fn test_same_path_fps_opus_gif_and_scaling_validations() {
         },
         ..Default::default()
     };
-    assert!(
-        validate_and_build(&opus_44k, None, "ffmpeg", ShellStyle::PowerShell, true)
-            .messages
-            .iter()
-            .any(|m| m.level == MessageLevel::Warning && m.message.contains("libopus"))
-    );
+    assert!(validate_and_build(
+        &opus_44k,
+        None,
+        "ffmpeg",
+        ShellStyle::PowerShell,
+        true,
+        false
+    )
+    .messages
+    .iter()
+    .any(|m| m.level == MessageLevel::Warning && m.message.contains("libopus")));
 
     assert_eq!(
         compute_even_aspect_dimension(1080, 1920, 800, "height"),
@@ -267,6 +287,7 @@ fn test_same_path_fps_opus_gif_and_scaling_validations() {
         "ffmpeg",
         ShellStyle::PowerShell,
         true,
+        false,
     );
     assert!(res.commands[0]
         .windows(2)
@@ -322,6 +343,7 @@ fn test_batch_command_construction_and_shells() {
     };
 
     let inputs = vec![f1, f2, f3];
+    // 1. Multi-line OFF, Break Command OFF => separated by ';' on one line
     let ps = validate_and_build_batch(
         &cfg,
         &BatchBuildOptions {
@@ -333,10 +355,12 @@ fn test_batch_command_construction_and_shells() {
         "ffmpeg",
         ShellStyle::PowerShell,
         false,
+        false,
     );
     assert!(!ps.has_errors());
     assert_eq!(ps.commands.len(), 3);
     assert!(ps.formatted_command.contains("; "));
+    assert!(!ps.formatted_command.contains('\n'));
     // Landscape scales by height (-2:H), portrait scales by width (W:-2)
     assert!(ps.commands[0]
         .windows(2)
@@ -359,7 +383,25 @@ fn test_batch_command_construction_and_shells() {
         )
     );
 
-    let bash_multi = validate_and_build_batch(
+    // 2. Multi-line ON, Break Command OFF => one complete command per line
+    let ps_multi_only = validate_and_build_batch(
+        &cfg,
+        &BatchBuildOptions {
+            inputs: &inputs,
+            probes: &probes,
+            output_dir: "",
+            suffix: "_encoded",
+        },
+        "ffmpeg",
+        ShellStyle::PowerShell,
+        true,
+        false,
+    );
+    assert_eq!(ps_multi_only.formatted_command.lines().count(), 3);
+    assert!(!ps_multi_only.formatted_command.contains("`\n"));
+
+    // 3. Multi-line ON, Break Command ON => flags broken across lines AND commands separated
+    let bash_multi_broken = validate_and_build_batch(
         &cfg,
         &BatchBuildOptions {
             inputs: &inputs,
@@ -370,10 +412,12 @@ fn test_batch_command_construction_and_shells() {
         "ffmpeg",
         ShellStyle::Bash,
         true,
+        true,
     );
-    assert!(bash_multi.formatted_command.contains("\n\n"));
+    assert!(bash_multi_broken.formatted_command.contains(" \\\n"));
+    assert!(bash_multi_broken.formatted_command.contains("\n\n"));
 
-    // Empty suffix + same folder + same extension triggers same-path error with filename
+    // 4. Empty suffix + same folder + same extension triggers same-path error with filename
     let conflict = validate_and_build_batch(
         &cfg,
         &BatchBuildOptions {
@@ -384,6 +428,7 @@ fn test_batch_command_construction_and_shells() {
         },
         "ffmpeg",
         ShellStyle::Cmd,
+        false,
         false,
     );
     assert!(conflict.has_errors());

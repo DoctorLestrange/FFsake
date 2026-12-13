@@ -116,7 +116,15 @@ fn test_real_ffprobe_and_ffmpeg_execution() {
         ..Default::default()
     };
     run_cmds(
-        &validate_and_build(&cfg1, Some(&probe), "ffmpeg", ShellStyle::PowerShell, true).commands,
+        &validate_and_build(
+            &cfg1,
+            Some(&probe),
+            "ffmpeg",
+            ShellStyle::PowerShell,
+            true,
+            false,
+        )
+        .commands,
         &dir,
     );
     let p1 = probe_media_file(
@@ -164,7 +172,15 @@ fn test_real_ffprobe_and_ffmpeg_execution() {
         ..Default::default()
     };
     run_cmds(
-        &validate_and_build(&cfg2, Some(&probe), "ffmpeg", ShellStyle::PowerShell, true).commands,
+        &validate_and_build(
+            &cfg2,
+            Some(&probe),
+            "ffmpeg",
+            ShellStyle::PowerShell,
+            true,
+            false,
+        )
+        .commands,
         &dir,
     );
     let p2 = probe_media_file(
@@ -214,7 +230,14 @@ fn test_real_ffprobe_and_ffmpeg_execution() {
         },
         ..Default::default()
     };
-    let res3 = validate_and_build(&cfg3, Some(&probe), "ffmpeg", ShellStyle::PowerShell, true);
+    let res3 = validate_and_build(
+        &cfg3,
+        Some(&probe),
+        "ffmpeg",
+        ShellStyle::PowerShell,
+        true,
+        false,
+    );
     assert_eq!(res3.commands.len(), 2);
     run_cmds(&res3.commands, &dir);
     assert!(out3.is_file() && out3.metadata().unwrap().len() > 0);
@@ -250,7 +273,15 @@ fn test_real_ffprobe_and_ffmpeg_execution() {
         ..Default::default()
     };
     run_cmds(
-        &validate_and_build(&cfg4, Some(&probe), "ffmpeg", ShellStyle::PowerShell, true).commands,
+        &validate_and_build(
+            &cfg4,
+            Some(&probe),
+            "ffmpeg",
+            ShellStyle::PowerShell,
+            true,
+            false,
+        )
+        .commands,
         &dir,
     );
     assert!(out4.is_file() && out4.metadata().unwrap().len() > 0);
