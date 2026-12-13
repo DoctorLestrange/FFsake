@@ -9,6 +9,7 @@ All notable changes to **FFsake** will be documented in this file.
 
 ### Added
 - Added a dedicated **Break Command** toggle alongside **Multi-line**: **Break Command** breaks an individual FFmpeg command's flags across lines using shell line continuations, while **Multi-line** controls separating multiple commands (batch / 2-pass) across lines vs chaining with `;` / `&&`.
+- Added native Windows installer (`FFsake-v*-windows-x64-setup.exe` via Inno Setup), Debian/Ubuntu `.deb` installer (`FFsake-v*-linux-x64.deb`), and Linux desktop `install.sh` / `uninstall.sh` scripts in GitHub Releases.
 
 ## [0.2.0] - 2026-12-13
 

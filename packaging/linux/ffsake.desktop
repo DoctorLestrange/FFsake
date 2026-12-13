@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=FFsake
+GenericName=FFmpeg Command Studio
+Comment=Native FFmpeg command constructor with ffprobe inspection and batch processing
+Exec=/usr/bin/ffsake %F
+Icon=ffsake
+Terminal=false
+Categories=AudioVideo;AudioVideoEditing;Video;
+Keywords=ffmpeg;ffprobe;video;audio;transcode;encode;
+StartupNotify=true
+StartupWMClass=ffsake

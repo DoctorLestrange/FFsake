@@ -37,12 +37,14 @@
 
 ## Download Standalone App (`v0.2.1`)
 
-Prebuilt native executables (requiring **no Rust, or external UI libraries**) are available on the [**Releases**](https://github.com/DoctorLestrange/FFsake/releases) page:
+Prebuilt native installers and portable archives (requiring **no Rust or external UI libraries**) are available on the [**Releases**](https://github.com/DoctorLestrange/FFsake/releases) page:
 
-| Platform | Archive | Notes |
+| Platform | Download | Notes |
 | --- | --- | --- |
-| **Windows (x64)** | `FFsake-v0.2.1-windows-x64.zip` | Extract and launch `FFsake.exe` |
-| **Linux (x64)** | `FFsake-v0.2.1-linux-x64.tar.gz` | Extract and run `./FFsake` |
+| **Windows Installer (x64)** | `FFsake-v0.2.1-windows-x64-setup.exe` | Standard Windows installer (Start Menu shortcut + uninstaller) |
+| **Windows Portable (x64)** | `FFsake-v0.2.1-windows-x64.zip` | Extract and launch `FFsake.exe` |
+| **Linux Package (Debian / Ubuntu x64)** | `FFsake-v0.2.1-linux-x64.deb` | Install via `sudo apt install ./FFsake-v0.2.1-linux-x64.deb` |
+| **Linux Portable / Script Installer (x64)** | `FFsake-v0.2.1-linux-x64.tar.gz` | Run `./FFsake` or `./install.sh` for desktop integration |
 
 > **FFmpeg Requirement:** FFsake uses `ffmpeg` and `ffprobe` on your system `PATH` (or placed next to the `FFsake` executable, or configured under **Settings**).
 

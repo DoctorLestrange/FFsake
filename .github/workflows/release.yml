@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - id: meta
         run: |
@@ -28,7 +29,9 @@ jobs:
           else
             TAG="${{ github.ref_name }}"
           fi
+          VERSION="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
   build:
     needs: prepare
@@ -53,11 +56,11 @@ jobs:
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Install Linux Slint build libraries
+      - name: Install Linux Slint build & packaging tools
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev pkg-config
+          sudo apt-get install -y dpkg-dev xvfb libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev pkg-config
 
       - name: Run unit & persistence tests
         run: cargo test --lib --bins --test command_builder_tests --test persistence_tests
@@ -76,25 +79,141 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a env SLINT_BACKEND=winit-software ./target/release/ffsake --smoke-test
 
-      - name: Package Windows standalone archive
+      - name: Package Windows standalone archive & installer
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          $version = "${{ needs.prepare.outputs.version }}"
           New-Item -ItemType Directory -Force -Path staging, release-artifacts | Out-Null
           Copy-Item ".\target\release\ffsake.exe" ".\staging\FFsake.exe"
           Copy-Item ".\README.md" ".\staging\README.md"
           Copy-Item ".\LICENSE" ".\staging\LICENSE"
-          Compress-Archive -Path ".\staging\*" -DestinationPath "release-artifacts\FFsake-${{ needs.prepare.outputs.tag }}-windows-x64.zip" -Force
+          Compress-Archive -Path ".\staging\*" -DestinationPath "release-artifacts\FFsake-$tag-windows-x64.zip" -Force
 
-      - name: Package Linux standalone archive
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $iscc) {
+              $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+              if ($cmd) { $iscc = $cmd.Source }
+            }
+          }
+          if (-not $iscc) {
+            throw "Inno Setup compiler (ISCC.exe) not found."
+          }
+
+          $outDir = (Resolve-Path ".\release-artifacts").Path
+          $setupBase = "FFsake-$tag-windows-x64-setup"
+          & $iscc "/DAppVersion=$version" "/O$outDir" "/F$setupBase" ".\packaging\windows\ffsake.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+
+          $setupExe = Join-Path $outDir "$setupBase.exe"
+          if (-not (Test-Path $setupExe)) { throw "Missing setup installer: $setupExe" }
+
+          # Verify installer works end-to-end (silent install -> smoke-test -> uninstall)
+          $testDir = Join-Path $env:RUNNER_TEMP "ffsake-installed"
+          $inst = Start-Process -FilePath $setupExe -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=`"$testDir`"" -Wait -PassThru
+          if ($inst.ExitCode -ne 0) { throw "Installer exited with $($inst.ExitCode)" }
+
+          $installedExe = Join-Path $testDir "FFsake.exe"
+          $runTest = Start-Process -FilePath $installedExe -ArgumentList "--smoke-test" -Wait -PassThru
+          if ($runTest.ExitCode -ne 0) { throw "Installed FFsake smoke test failed with $($runTest.ExitCode)" }
+
+          $uninst = Join-Path $testDir "unins000.exe"
+          if (Test-Path $uninst) {
+            Start-Process -FilePath $uninst -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait | Out-Null
+          }
+
+      - name: Package Linux standalone archive & .deb installer
         if: runner.os == 'Linux'
         run: |
-          mkdir -p staging release-artifacts
+          TAG="${{ needs.prepare.outputs.tag }}"
+          VERSION="${{ needs.prepare.outputs.version }}"
+          DEB_VERSION="${VERSION//-/\~}"
+
+          mkdir -p staging/assets release-artifacts
           cp target/release/ffsake staging/FFsake
           cp README.md staging/README.md
           cp LICENSE staging/LICENSE
-          chmod +x staging/FFsake
-          tar -C staging -czf "release-artifacts/FFsake-${{ needs.prepare.outputs.tag }}-linux-x64.tar.gz" FFsake README.md LICENSE
+          cp assets/ffsake.svg staging/assets/ffsake.svg
+          cp assets/ffsake.png staging/assets/ffsake.png
+          sed 's/\r$//' packaging/linux/ffsake.desktop > staging/ffsake.desktop
+          sed 's/\r$//' packaging/linux/install.sh > staging/install.sh
+          sed 's/\r$//' packaging/linux/uninstall.sh > staging/uninstall.sh
+          chmod 0755 staging/FFsake staging/install.sh staging/uninstall.sh
+          chmod 0644 staging/ffsake.desktop staging/assets/ffsake.svg staging/assets/ffsake.png staging/README.md staging/LICENSE
+          tar -C staging -czf "release-artifacts/FFsake-${TAG}-linux-x64.tar.gz" FFsake ffsake.desktop install.sh uninstall.sh assets README.md LICENSE
+
+          mkdir -p deb-pkg/DEBIAN \
+                   deb-pkg/usr/bin \
+                   deb-pkg/usr/share/applications \
+                   deb-pkg/usr/share/icons/hicolor/scalable/apps \
+                   deb-pkg/usr/share/icons/hicolor/512x512/apps \
+                   deb-pkg/usr/share/doc/ffsake
+
+          install -m 0755 target/release/ffsake deb-pkg/usr/bin/ffsake
+          sed 's/\r$//' packaging/linux/ffsake.desktop > deb-pkg/usr/share/applications/ffsake.desktop
+          chmod 0644 deb-pkg/usr/share/applications/ffsake.desktop
+          install -m 0644 assets/ffsake.svg deb-pkg/usr/share/icons/hicolor/scalable/apps/ffsake.svg
+          install -m 0644 assets/ffsake.png deb-pkg/usr/share/icons/hicolor/512x512/apps/ffsake.png
+          install -m 0644 README.md deb-pkg/usr/share/doc/ffsake/README.md
+          install -m 0644 LICENSE deb-pkg/usr/share/doc/ffsake/copyright
+
+          mkdir -p debian
+          cat > debian/control << 'EOF'
+          Source: ffsake
+          Maintainer: DoctorLestrange <https://github.com/DoctorLestrange/FFsake>
+
+          Package: ffsake
+          Architecture: amd64
+          EOF
+          SHLIB_DEPS="$(dpkg-shlibdeps -O deb-pkg/usr/bin/ffsake | sed -n 's/^shlibs:Depends=//p')"
+          rm -rf debian
+          RUNTIME_DEPS="libxkbcommon0, libxkbcommon-x11-0, libgl1, libegl1"
+          if [ -n "${SHLIB_DEPS}" ]; then
+            FULL_DEPS="${SHLIB_DEPS}, ${RUNTIME_DEPS}"
+          else
+            FULL_DEPS="${RUNTIME_DEPS}"
+          fi
+          INSTALLED_SIZE="$(du -sk deb-pkg | awk '{print $1}')"
+
+          cat > deb-pkg/DEBIAN/control << EOF
+          Package: ffsake
+          Version: ${DEB_VERSION}
+          Section: video
+          Priority: optional
+          Architecture: amd64
+          Installed-Size: ${INSTALLED_SIZE}
+          Depends: ${FULL_DEPS}
+          Recommends: ffmpeg
+          Maintainer: DoctorLestrange <https://github.com/DoctorLestrange/FFsake>
+          Homepage: https://github.com/DoctorLestrange/FFsake
+          Description: Native FFmpeg command constructor with ffprobe inspection and batch mode
+           FFsake analyzes media files with ffprobe, lets you configure video, audio,
+           scaling, filter, trim, and muxing options in a Rust + Slint UI, and builds
+           shell-quoted FFmpeg commands for PowerShell, CMD, and Bash/Zsh.
+          EOF
+
+          DEB_FILE="release-artifacts/FFsake-${TAG}-linux-x64.deb"
+          dpkg-deb --root-owner-group --build deb-pkg "${DEB_FILE}"
+          dpkg-deb --info "${DEB_FILE}"
+          cp "${DEB_FILE}" /tmp/ffsake-test.deb
+          sudo apt-get install -y /tmp/ffsake-test.deb
+          rm -f /tmp/ffsake-test.deb
+          xvfb-run -a env SLINT_BACKEND=winit-software ffsake --smoke-test
+          sudo apt-get remove -y ffsake
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
