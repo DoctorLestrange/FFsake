@@ -673,9 +673,9 @@ pub fn parse_commands(raw: &str) -> Result<Vec<EncodeJob>, String> {
         } else {
             "FFmpeg Job"
         };
-        let title = Path::new(display_src)
-            .file_name()
-            .and_then(|n| n.to_str())
+        let title = display_src
+            .rsplit(['/', '\\'])
+            .next()
             .filter(|n| !n.is_empty())
             .unwrap_or(display_src)
             .to_string();
