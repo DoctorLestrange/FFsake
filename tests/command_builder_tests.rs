@@ -296,9 +296,14 @@ fn test_same_path_fps_opus_gif_and_scaling_validations() {
 
 #[test]
 fn test_batch_command_construction_and_shells() {
-    let f1 = r"C:\clips\landscape.mp4".to_string();
-    let f2 = r"C:\clips\portrait.mov".to_string();
-    let f3 = r"C:\other\landscape.mp4".to_string();
+    let p_clips = std::path::Path::new("clips");
+    let p_other = std::path::Path::new("other");
+    let p_exports = std::path::Path::new("exports");
+
+    let f1 = p_clips.join("landscape.mp4").to_string_lossy().into_owned();
+    let f2 = p_clips.join("portrait.mov").to_string_lossy().into_owned();
+    let f3 = p_other.join("landscape.mp4").to_string_lossy().into_owned();
+    let exports_dir = p_exports.to_string_lossy().into_owned();
 
     let mut probes = HashMap::new();
     probes.insert(
@@ -342,14 +347,14 @@ fn test_batch_command_construction_and_shells() {
         ..Default::default()
     };
 
-    let inputs = vec![f1, f2, f3];
+    let inputs = vec![f1.clone(), f2, f3.clone()];
     // 1. Multi-line OFF, Break Command OFF => separated by ';' on one line
     let ps = validate_and_build_batch(
         &cfg,
         &BatchBuildOptions {
             inputs: &inputs,
             probes: &probes,
-            output_dir: r"D:\Exports",
+            output_dir: &exports_dir,
             suffix: "_encoded",
         },
         "ffmpeg",
@@ -371,16 +376,11 @@ fn test_batch_command_construction_and_shells() {
     // Duplicate filename across directories in shared folder gets auto-disambiguated
     assert_eq!(
         ps.commands[0].last().unwrap(),
-        &suggest_batch_output_path(r"C:\clips\landscape.mp4", r"D:\Exports", "_encoded", ".mp4")
+        &suggest_batch_output_path(&f1, &exports_dir, "_encoded", ".mp4")
     );
     assert_eq!(
         ps.commands[2].last().unwrap(),
-        &suggest_batch_output_path(
-            r"C:\other\landscape.mp4",
-            r"D:\Exports",
-            "_2_encoded",
-            ".mp4"
-        )
+        &suggest_batch_output_path(&f3, &exports_dir, "_2_encoded", ".mp4")
     );
 
     // 2. Multi-line ON, Break Command OFF => one complete command per line
@@ -446,7 +446,7 @@ fn test_batch_command_construction_and_shells() {
         &BatchBuildOptions {
             inputs: &inputs,
             probes: &probes,
-            output_dir: r"D:\Exports",
+            output_dir: &exports_dir,
             suffix: "_encoded",
         },
         "ffmpeg",
