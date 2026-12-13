@@ -2,6 +2,12 @@
 
 All notable changes to **FFsake** will be documented in this file.
 
+## [0.2.0] - 2026-12-13
+
+### Added
+- **Window State, Size & Position Persistence**: FFsake remembers whether the window was maximized or windowed across restarts, restores normal windowed position and size (including on un-maximize), and validates coordinates against available displays.
+- **Multi-File Batch Selection & Batch Command Construction**: Select or drag-and-drop multiple media files into an interactive **Batch Queue** (`Browse...`, `+ Add...`, per-item inspection & removal, cooperative background `ffprobe` inspection) with shared container, suffix, output folder targeting, duplicate-name disambiguation, and multi-shell batch command / script generation.
+
 ## [0.1.0] - 2026-12-06
 
 ### Added

@@ -1,11 +1,13 @@
 use ffsake::command_builder::{
     compute_even_aspect_dimension, escape_filter_path, parse_timestamp_seconds, quote_arg,
-    validate_and_build, MessageLevel, ShellStyle,
+    suggest_batch_output_path, validate_and_build, validate_and_build_batch, BatchBuildOptions,
+    MessageLevel, ShellStyle,
 };
 use ffsake::models::{
     AdvancedConfig, AudioConfig, EncodingConfig, FilterConfig, ProbeResult, StreamInfo,
     TrimMuxConfig, VideoConfig,
 };
+use std::collections::HashMap;
 
 #[test]
 fn test_parse_timestamp_seconds() {
@@ -269,4 +271,124 @@ fn test_same_path_fps_opus_gif_and_scaling_validations() {
     assert!(res.commands[0]
         .windows(2)
         .any(|w| w[0] == "-vf" && w[1] == r"scale=trunc(min(720\,iw)/2)*2:-2:flags=lanczos"));
+}
+
+#[test]
+fn test_batch_command_construction_and_shells() {
+    let f1 = r"C:\clips\landscape.mp4".to_string();
+    let f2 = r"C:\clips\portrait.mov".to_string();
+    let f3 = r"C:\other\landscape.mp4".to_string();
+
+    let mut probes = HashMap::new();
+    probes.insert(
+        f1.clone(),
+        ProbeResult {
+            file_path: f1.clone(),
+            streams: vec![StreamInfo {
+                index: 0,
+                codec_type: "video".into(),
+                width: 3840,
+                height: 2160,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    );
+    probes.insert(
+        f2.clone(),
+        ProbeResult {
+            file_path: f2.clone(),
+            streams: vec![StreamInfo {
+                index: 0,
+                codec_type: "video".into(),
+                width: 1080,
+                height: 1920,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    );
+
+    let cfg = EncodingConfig {
+        container: "mp4".into(),
+        filters: FilterConfig {
+            scale_preset: "720p".into(),
+            scale_policy: "downscale_only".into(),
+            scale_algo: "lanczos".into(),
+            subtitle_mode: "mov_text".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let inputs = vec![f1, f2, f3];
+    let ps = validate_and_build_batch(
+        &cfg,
+        &BatchBuildOptions {
+            inputs: &inputs,
+            probes: &probes,
+            output_dir: r"D:\Exports",
+            suffix: "_encoded",
+        },
+        "ffmpeg",
+        ShellStyle::PowerShell,
+        false,
+    );
+    assert!(!ps.has_errors());
+    assert_eq!(ps.commands.len(), 3);
+    assert!(ps.formatted_command.contains("; "));
+    // Landscape scales by height (-2:H), portrait scales by width (W:-2)
+    assert!(ps.commands[0]
+        .windows(2)
+        .any(|w| w[0] == "-vf" && w[1] == r"scale=-2:trunc(min(720\,ih)/2)*2:flags=lanczos"));
+    assert!(ps.commands[1]
+        .windows(2)
+        .any(|w| w[0] == "-vf" && w[1] == r"scale=trunc(min(720\,iw)/2)*2:-2:flags=lanczos"));
+    // Duplicate filename across directories in shared folder gets auto-disambiguated
+    assert_eq!(
+        ps.commands[0].last().unwrap(),
+        &suggest_batch_output_path(r"C:\clips\landscape.mp4", r"D:\Exports", "_encoded", ".mp4")
+    );
+    assert_eq!(
+        ps.commands[2].last().unwrap(),
+        &suggest_batch_output_path(
+            r"C:\other\landscape.mp4",
+            r"D:\Exports",
+            "_2_encoded",
+            ".mp4"
+        )
+    );
+
+    let bash_multi = validate_and_build_batch(
+        &cfg,
+        &BatchBuildOptions {
+            inputs: &inputs,
+            probes: &probes,
+            output_dir: "",
+            suffix: "_encoded",
+        },
+        "ffmpeg",
+        ShellStyle::Bash,
+        true,
+    );
+    assert!(bash_multi.formatted_command.contains("\n\n"));
+
+    // Empty suffix + same folder + same extension triggers same-path error with filename
+    let conflict = validate_and_build_batch(
+        &cfg,
+        &BatchBuildOptions {
+            inputs: &inputs,
+            probes: &probes,
+            output_dir: "",
+            suffix: "",
+        },
+        "ffmpeg",
+        ShellStyle::Cmd,
+        false,
+    );
+    assert!(conflict.has_errors());
+    assert!(conflict
+        .messages
+        .iter()
+        .any(|m| m.level == MessageLevel::Error && m.message.contains("[landscape.mp4]")));
 }

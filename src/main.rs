@@ -2,8 +2,9 @@
 
 use ffsake::command_builder::{
     compute_even_aspect_dimension, find_audio_codec_spec, find_container_spec,
-    find_video_codec_spec, legacy_preset_width, preset_pixels, validate_and_build, MessageLevel,
-    ShellStyle, AUDIO_CODEC_SPECS, CONTAINER_SPECS, VIDEO_CODEC_SPECS,
+    find_video_codec_spec, legacy_preset_width, preset_pixels, validate_and_build,
+    validate_and_build_batch, BatchBuildOptions, MessageLevel, ShellStyle, AUDIO_CODEC_SPECS,
+    CONTAINER_SPECS, VIDEO_CODEC_SPECS,
 };
 use ffsake::ffprobe::{check_binary_version, probe_media_file, FFprobeError};
 use ffsake::models::{
@@ -13,6 +14,7 @@ use ffsake::models::{
 use ffsake::persistence::{get_builtin_profiles, PersistenceManager};
 use slint::{CloseRequestResponse, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -114,7 +116,35 @@ fn svt_tune_label(t: &str) -> &'static str {
     }
 }
 
-type PendingProbeSlot = Arc<Mutex<Option<(u64, Result<ProbeResult, FFprobeError>)>>>;
+fn path_dedup_key(path: &str) -> String {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| Path::new(path).to_path_buf());
+    let s = abs.to_string_lossy();
+    if cfg!(windows) {
+        s.replace('/', "\\").to_ascii_lowercase()
+    } else {
+        s.into_owned()
+    }
+}
+
+fn summarize_probe_badge(probe: &ProbeResult) -> String {
+    if let Some(pv) = probe.primary_video() {
+        if pv.width > 0 && pv.height > 0 {
+            return format!("{}x{}", pv.width, pv.height);
+        }
+        return "Video".to_string();
+    }
+    if probe.primary_audio().is_some() {
+        return "Audio".to_string();
+    }
+    "Media".to_string()
+}
+
+const MEDIA_FILTER_EXTS: &[&str] = &[
+    "mp4", "mkv", "mov", "avi", "webm", "ts", "m2ts", "flv", "wmv", "m4v", "mpg", "mpeg", "mp3",
+    "flac", "wav", "m4a", "ogg", "opus", "aac",
+];
+
+type PendingProbeSlot = Arc<Mutex<Option<(u64, String, Result<ProbeResult, FFprobeError>)>>>;
 
 struct AppController {
     persistence: PersistenceManager,
@@ -126,6 +156,24 @@ struct AppController {
     probe_seq: u64,
     active_cancel: Option<Arc<AtomicBool>>,
     pending_probe: PendingProbeSlot,
+
+    // Batch queue & per-file probe state
+    batch_files: Vec<String>,
+    active_batch_idx: usize,
+    probe_cache: HashMap<String, ProbeResult>,
+    probe_errors: HashMap<String, String>,
+    probe_queue: VecDeque<String>,
+    probing_path: Option<String>,
+    pending_drop_files: Vec<String>,
+    drop_batch_timer: Timer,
+
+    // Window normal geometry & state
+    last_normal_width: i32,
+    last_normal_height: i32,
+    last_normal_x: Option<i32>,
+    last_normal_y: Option<i32>,
+    window_maximized: bool,
+    monitor_bounds_checked: bool,
 
     // Dynamic combo key lists mirroring current UI dropdowns
     video_rc_keys: Vec<String>,
@@ -148,6 +196,11 @@ impl AppController {
     fn new(persistence: PersistenceManager) -> Self {
         let settings = persistence.load_settings();
         let profiles = persistence.load_all_profiles();
+        let last_normal_width = settings.window_width;
+        let last_normal_height = settings.window_height;
+        let last_normal_x = settings.window_x;
+        let last_normal_y = settings.window_y;
+        let window_maximized = settings.window_maximized;
         Self {
             persistence,
             settings,
@@ -158,6 +211,20 @@ impl AppController {
             probe_seq: 0,
             active_cancel: None,
             pending_probe: Arc::new(Mutex::new(None)),
+            batch_files: Vec::new(),
+            active_batch_idx: 0,
+            probe_cache: HashMap::new(),
+            probe_errors: HashMap::new(),
+            probe_queue: VecDeque::new(),
+            probing_path: None,
+            pending_drop_files: Vec::new(),
+            drop_batch_timer: Timer::default(),
+            last_normal_width,
+            last_normal_height,
+            last_normal_x,
+            last_normal_y,
+            window_maximized,
+            monitor_bounds_checked: false,
             video_rc_keys: vec!["crf".into()],
             video_preset_keys: vec!["medium".into()],
             video_tune_keys: vec!["".into()],
@@ -171,6 +238,24 @@ impl AppController {
             copy_timer: Timer::default(),
             autosave_timer: Timer::default(),
         }
+    }
+
+    fn is_batch(&self) -> bool {
+        self.batch_files.len() >= 2
+    }
+
+    fn active_file(&self) -> Option<&str> {
+        self.batch_files
+            .get(self.active_batch_idx)
+            .map(String::as_str)
+    }
+
+    fn sync_window_settings(&mut self) {
+        self.settings.window_width = self.last_normal_width.max(880);
+        self.settings.window_height = self.last_normal_height.max(580);
+        self.settings.window_x = self.last_normal_x.filter(|&v| v > -16000 && v < 32000);
+        self.settings.window_y = self.last_normal_y.filter(|&v| v > -16000 && v < 32000);
+        self.settings.window_maximized = self.window_maximized;
     }
 
     fn source_dimensions(&self) -> (i32, i32) {
@@ -229,6 +314,7 @@ impl AppController {
         st.set_shell_idx(find_key_idx(SHELL_KEYS, &self.settings.shell_style));
         st.set_multiline_command(self.settings.multiline_command);
         st.set_recent_files(to_model(self.settings.recent_files.iter().cloned()));
+        st.set_batch_output_suffix(self.settings.default_output_suffix.clone().into());
     }
 
     fn refresh_video_codec_controls(&mut self, ui: &MainWindow, codec_key: &str, preserve: bool) {
@@ -629,6 +715,7 @@ impl AppController {
             .map(|c| c.key)
             .unwrap_or("mp4");
         let ext = find_container_spec(container_key).ext;
+        st.set_batch_output_ext(ext.into());
         let current_out = st.get_output_path().to_string();
 
         if inp_trim.is_empty() {
@@ -661,14 +748,68 @@ impl AppController {
 
         let trimmed = path.trim();
         if trimmed.is_empty() {
-            st.set_input_file_name("Drop video or audio file here".into());
-            st.set_input_file_dir("or click to browse local media".into());
+            st.set_input_file_name("Drop video or audio files here".into());
+            st.set_input_file_dir("or click to browse single or batch files".into());
         } else {
             let p = Path::new(trimmed);
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or(trimmed);
             let parent = p.parent().and_then(|d| d.to_str()).unwrap_or("");
             st.set_input_file_name(name.into());
             st.set_input_file_dir(parent.into());
+        }
+    }
+
+    fn sync_batch_ui(&self, ui: &MainWindow) {
+        let st = ui.global::<AppState>();
+        let is_batch = self.is_batch();
+        st.set_is_batch_mode(is_batch);
+        st.set_active_batch_idx(self.active_batch_idx as i32);
+
+        let container_key = CONTAINER_SPECS
+            .get(st.get_container_idx().max(0) as usize)
+            .map(|c| c.key)
+            .unwrap_or("mp4");
+        st.set_batch_output_ext(find_container_spec(container_key).ext.into());
+
+        let rows: Vec<BatchFileItem> = self
+            .batch_files
+            .iter()
+            .map(|p| {
+                let name = Path::new(p)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(p)
+                    .to_string();
+                let (meta, has_error) = if let Some(probe) = self.probe_cache.get(p) {
+                    (summarize_probe_badge(probe), false)
+                } else if self.probe_errors.contains_key(p) {
+                    ("err".to_string(), true)
+                } else if self.probing_path.as_deref() == Some(p.as_str()) {
+                    ("...".to_string(), false)
+                } else {
+                    (String::new(), false)
+                };
+                BatchFileItem {
+                    name: name.into(),
+                    meta: meta.into(),
+                    has_error,
+                }
+            })
+            .collect();
+        st.set_batch_files(ModelRc::new(VecModel::from(rows)));
+
+        if is_batch {
+            let count = self.batch_files.len();
+            let active_name = self
+                .active_file()
+                .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
+                .unwrap_or("");
+            st.set_input_file_name(format!("{count} files queued for batch").into());
+            st.set_input_file_dir(format!("Inspecting: {active_name}").into());
+        } else if let Some(single) = self.batch_files.first() {
+            Self::set_input_display(ui, single);
+        } else {
+            Self::set_input_display(ui, &st.get_input_path());
         }
     }
 
@@ -1065,13 +1206,31 @@ impl AppController {
 
         let cfg = self.read_encoding_config(ui);
         let shell = ShellStyle::from_key(key_at(SHELL_KEYS, st.get_shell_idx()));
-        let res = validate_and_build(
-            &cfg,
-            self.current_probe.as_ref(),
-            &self.settings.ffmpeg_path,
-            shell,
-            st.get_multiline_command(),
-        );
+        let res = if self.is_batch() {
+            let b_dir = st.get_batch_output_dir().to_string();
+            let b_suf = st.get_batch_output_suffix().to_string();
+            let batch_opts = BatchBuildOptions {
+                inputs: &self.batch_files,
+                probes: &self.probe_cache,
+                output_dir: &b_dir,
+                suffix: &b_suf,
+            };
+            validate_and_build_batch(
+                &cfg,
+                &batch_opts,
+                &self.settings.ffmpeg_path,
+                shell,
+                st.get_multiline_command(),
+            )
+        } else {
+            validate_and_build(
+                &cfg,
+                self.current_probe.as_ref(),
+                &self.settings.ffmpeg_path,
+                shell,
+                st.get_multiline_command(),
+            )
+        };
 
         let has_errors = res.has_errors();
         let has_cmd = !res.formatted_command.trim().is_empty();
@@ -1222,6 +1381,46 @@ impl AppController {
         self.rebuild_command(ui);
     }
 
+    fn show_clear_probe(&mut self, ui: &MainWindow) {
+        let st = ui.global::<AppState>();
+        st.set_probe_is_error(false);
+        st.set_probe_status("No file analyzed yet.".into());
+        st.set_probe_has_data(false);
+        st.set_probe_streams(to_model(std::iter::empty::<String>()));
+        self.current_probe = None;
+        self.populate_stream_pickers(ui, None);
+        self.update_scale_summary(ui);
+        self.rebuild_command(ui);
+    }
+
+    fn sync_active_probe_display(&mut self, ui: &MainWindow) {
+        let Some(active) = self.active_file().map(str::to_string) else {
+            self.show_clear_probe(ui);
+            return;
+        };
+        if let Some(probe) = self.probe_cache.get(&active).cloned() {
+            self.show_probe_result(ui, probe);
+        } else if let Some(err) = self.probe_errors.get(&active).cloned() {
+            self.show_probe_error(ui, err);
+        } else {
+            let st = ui.global::<AppState>();
+            let name = Path::new(&active)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&active);
+            st.set_probe_is_error(false);
+            if self.probing_path.as_deref() == Some(active.as_str()) {
+                st.set_probe_status(format!("Analyzing {name} with ffprobe...").into());
+            } else {
+                st.set_probe_status(format!("Queued {name} for ffprobe inspection...").into());
+            }
+            st.set_probe_has_data(false);
+            st.set_probe_streams(to_model(std::iter::empty::<String>()));
+            self.current_probe = None;
+            self.populate_stream_pickers(ui, None);
+        }
+    }
+
     fn schedule_autosave(
         &mut self,
         ui_weak: slint::Weak<MainWindow>,
@@ -1234,6 +1433,7 @@ impl AppController {
             move || {
                 if let (Some(ui), Some(ctrl_rc)) = (ui_weak.upgrade(), weak_ctrl.upgrade()) {
                     let mut c = ctrl_rc.borrow_mut();
+                    c.sync_window_settings();
                     let cfg = c.read_encoding_config(&ui);
                     c.settings.last_config = Some(cfg.without_paths());
                     let _ = c.persistence.save_settings(&c.settings);
@@ -1244,7 +1444,7 @@ impl AppController {
 }
 
 fn start_probe(ctrl_rc: &Rc<RefCell<AppController>>, ui: &MainWindow, file_path: String) {
-    let (seq, ffprobe_path, cancel_flag, pending_slot) = {
+    let (seq, ffprobe_path, cancel_flag, pending_slot, is_active) = {
         let mut c = ctrl_rc.borrow_mut();
         if let Some(prev) = c.active_cancel.take() {
             prev.store(true, Ordering::Relaxed);
@@ -1252,38 +1452,44 @@ fn start_probe(ctrl_rc: &Rc<RefCell<AppController>>, ui: &MainWindow, file_path:
         c.probe_seq += 1;
         let cancel = Arc::new(AtomicBool::new(false));
         c.active_cancel = Some(cancel.clone());
+        c.probing_path = Some(file_path.clone());
+        let active = c.active_file() == Some(file_path.as_str());
         (
             c.probe_seq,
             c.settings.ffprobe_path.clone(),
             cancel,
             c.pending_probe.clone(),
+            active,
         )
     };
 
-    let file_name = Path::new(&file_path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(&file_path)
-        .to_string();
+    if is_active {
+        let file_name = Path::new(&file_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&file_path)
+            .to_string();
 
-    let st = ui.global::<AppState>();
-
-    st.set_probe_is_error(false);
-    st.set_probe_status(format!("Analyzing {file_name} with ffprobe...").into());
-    st.set_probe_has_data(false);
-    st.set_probe_streams(to_model(std::iter::empty::<String>()));
+        let st = ui.global::<AppState>();
+        st.set_probe_is_error(false);
+        st.set_probe_status(format!("Analyzing {file_name} with ffprobe...").into());
+        st.set_probe_has_data(false);
+        st.set_probe_streams(to_model(std::iter::empty::<String>()));
+    }
+    ctrl_rc.borrow().sync_batch_ui(ui);
 
     let ui_weak = ui.as_weak();
+    let target_path = file_path;
 
     std::thread::spawn(move || {
         let res = probe_media_file(
-            &file_path,
+            &target_path,
             &ffprobe_path,
             Duration::from_secs(20),
             Some(&cancel_flag),
         );
         if let Ok(mut guard) = pending_slot.lock() {
-            *guard = Some((seq, res));
+            *guard = Some((seq, target_path, res));
         }
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
@@ -1293,36 +1499,162 @@ fn start_probe(ctrl_rc: &Rc<RefCell<AppController>>, ui: &MainWindow, file_path:
     });
 }
 
-fn pick_input_file(ctrl_rc: &Rc<RefCell<AppController>>, ui: &MainWindow, path: String) {
-    let trimmed = path.trim().to_string();
-    if trimmed.is_empty() {
+fn pump_probe_queue(ctrl_rc: &Rc<RefCell<AppController>>, ui: &MainWindow) {
+    let next_path = {
+        let mut c = ctrl_rc.borrow_mut();
+        if c.probing_path.is_some() {
+            None
+        } else {
+            let mut chosen = None;
+            while let Some(candidate) = c.probe_queue.pop_front() {
+                if c.batch_files.contains(&candidate) && !c.probe_cache.contains_key(&candidate) {
+                    chosen = Some(candidate);
+                    break;
+                }
+            }
+            chosen
+        }
+    };
+    if let Some(path) = next_path {
+        start_probe(ctrl_rc, ui, path);
+    }
+}
+
+fn set_input_files(
+    ctrl_rc: &Rc<RefCell<AppController>>,
+    ui: &MainWindow,
+    paths: Vec<String>,
+    append: bool,
+) {
+    let clean_paths: Vec<String> = paths
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if clean_paths.is_empty() {
         return;
     }
-    {
+
+    let immediate_probe = {
         let mut c = ctrl_rc.borrow_mut();
-        c.auto_output = true;
-        c.last_probed_input = trimmed.clone();
-        let mut recents: Vec<String> = c
-            .settings
-            .recent_files
-            .iter()
-            .filter(|f| *f != &trimmed)
-            .cloned()
-            .collect();
-        recents.insert(0, trimmed.clone());
+        let had_files = !c.batch_files.is_empty();
+        if !append {
+            if let Some(prev) = c.active_cancel.take() {
+                prev.store(true, Ordering::Relaxed);
+            }
+            c.probing_path = None;
+            c.probe_queue.clear();
+            c.batch_files.clear();
+            c.active_batch_idx = 0;
+        }
+
+        let mut existing_keys: std::collections::HashSet<String> =
+            c.batch_files.iter().map(|p| path_dedup_key(p)).collect();
+        let mut newly_added = Vec::new();
+        for p in clean_paths {
+            let k = path_dedup_key(&p);
+            if existing_keys.insert(k) {
+                c.batch_files.push(p.clone());
+                newly_added.push(p);
+            }
+        }
+
+        if !append || !had_files {
+            c.active_batch_idx = 0;
+        }
+        if c.active_batch_idx >= c.batch_files.len() && !c.batch_files.is_empty() {
+            c.active_batch_idx = 0;
+        }
+
+        // Record newly added paths in Recent Files
+        let mut recents = c.settings.recent_files.clone();
+        for p in newly_added.iter().rev() {
+            recents.retain(|f| f != p);
+            recents.insert(0, p.clone());
+        }
         recents.truncate(10);
         c.settings.recent_files = recents.clone();
         let _ = c.persistence.save_settings(&c.settings);
 
         let st = ui.global::<AppState>();
-
         st.set_recent_files(to_model(recents));
-        st.set_input_path(trimmed.clone().into());
-        AppController::set_input_display(ui, &trimmed);
+
+        c.auto_output = true;
+        if let Some(active) = c.active_file().map(str::to_string) {
+            c.last_probed_input = active.clone();
+            st.set_input_path(active.into());
+        }
         c.suggest_output_path(ui, false);
+
+        // Enqueue uncached files, prioritizing active file first
+        let active_opt = c.active_file().map(str::to_string);
+        let batch_snapshot = c.batch_files.clone();
+        for p in &batch_snapshot {
+            if !c.probe_cache.contains_key(p)
+                && !c.probe_errors.contains_key(p)
+                && !c.probe_queue.contains(p)
+                && c.probing_path.as_deref() != Some(p.as_str())
+            {
+                if active_opt.as_deref() == Some(p.as_str()) {
+                    c.probe_queue.push_front(p.clone());
+                } else {
+                    c.probe_queue.push_back(p.clone());
+                }
+            }
+        }
+
+        c.sync_active_probe_display(ui);
+        c.sync_batch_ui(ui);
         c.rebuild_command(ui);
+
+        active_opt.filter(|a| {
+            !c.probe_cache.contains_key(a)
+                && !c.probe_errors.contains_key(a)
+                && c.probing_path.as_deref() != Some(a.as_str())
+        })
+    };
+
+    if let Some(active) = immediate_probe {
+        ctrl_rc.borrow_mut().probe_queue.retain(|q| q != &active);
+        start_probe(ctrl_rc, ui, active);
+    } else {
+        pump_probe_queue(ctrl_rc, ui);
     }
-    start_probe(ctrl_rc, ui, trimmed);
+}
+
+fn pick_input_file(ctrl_rc: &Rc<RefCell<AppController>>, ui: &MainWindow, path: String) {
+    set_input_files(ctrl_rc, ui, vec![path], false);
+}
+
+fn ensure_window_on_screen(window: &slint::Window, wx: i32, wy: i32) {
+    window.with_winit_window(|w| {
+        let sz = w.outer_size();
+        let phys_w = (sz.width as i32).max(400);
+        let phys_h = (sz.height as i32).max(300);
+        let right = wx + phys_w;
+        let bottom = wy + phys_h;
+
+        let mut monitors = w.available_monitors().peekable();
+        if monitors.peek().is_none() {
+            return;
+        }
+        let on_any = monitors.any(|m| {
+            let mp = m.position();
+            let ms = m.size();
+            let mr = mp.x + ms.width as i32;
+            let mb = mp.y + ms.height as i32;
+            right > mp.x + 40 && wx < mr - 40 && bottom > mp.y + 40 && wy < mb - 40
+        });
+        if !on_any {
+            if let Some(primary) = w.primary_monitor().or_else(|| w.current_monitor()) {
+                let mp = primary.position();
+                let ms = primary.size();
+                let nx = mp.x + ((ms.width as i32 - phys_w) / 2).max(0);
+                let ny = mp.y + ((ms.height as i32 - phys_h) / 2).max(0);
+                w.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(nx, ny));
+            }
+        }
+    });
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -1333,7 +1665,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let persistence = PersistenceManager::new(None);
     let ctrl = Rc::new(RefCell::new(AppController::new(persistence)));
 
-    // Initial UI population
+    // Initial UI population & saved window state/size/position restoration
     {
         let mut c = ctrl.borrow_mut();
         c.populate_static_models(&ui);
@@ -1349,11 +1681,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_default()
         });
         c.load_encoding_config(&ui, &initial_cfg, false);
+        c.sync_batch_ui(&ui);
         c.rebuild_command(&ui);
 
         let w = c.settings.window_width.max(880) as f32;
         let h = c.settings.window_height.max(580) as f32;
         ui.window().set_size(slint::LogicalSize::new(w, h));
+        if let (Some(wx), Some(wy)) = (c.settings.window_x, c.settings.window_y) {
+            if wx > -16000 && wy > -16000 && wx < 32000 && wy < 32000 {
+                ui.window()
+                    .set_position(slint::PhysicalPosition::new(wx, wy));
+            }
+        }
+        if c.settings.window_maximized {
+            ui.window().set_maximized(true);
+        }
     }
 
     if smoke_test {
@@ -1365,11 +1707,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    // Native OS file drag-and-drop via winit
+    // Native OS file drag-and-drop (supports multi-file batch drop) & live window geometry tracking
     {
         let ui_weak = ui.as_weak();
         let ctrl_weak = Rc::downgrade(&ctrl);
-        ui.window().on_winit_window_event(move |_window, event| {
+        ui.window().on_winit_window_event(move |window, event| {
             if let (Some(ui), Some(ctrl_rc)) = (ui_weak.upgrade(), ctrl_weak.upgrade()) {
                 match event {
                     WindowEvent::HoveredFile(_) => {
@@ -1381,7 +1723,81 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     WindowEvent::DroppedFile(path) => {
                         ui.global::<AppState>().set_drag_over(false);
                         if path.is_file() {
-                            pick_input_file(&ctrl_rc, &ui, path.to_string_lossy().into_owned());
+                            let path_str = path.to_string_lossy().into_owned();
+                            let ui_w = ui.as_weak();
+                            let cw = Rc::downgrade(&ctrl_rc);
+                            let mut c = ctrl_rc.borrow_mut();
+                            c.pending_drop_files.push(path_str);
+                            c.drop_batch_timer.start(
+                                TimerMode::SingleShot,
+                                Duration::from_millis(45),
+                                move || {
+                                    if let (Some(u), Some(cr)) = (ui_w.upgrade(), cw.upgrade()) {
+                                        let dropped = {
+                                            let mut c_mut = cr.borrow_mut();
+                                            std::mem::take(&mut c_mut.pending_drop_files)
+                                        };
+                                        if !dropped.is_empty() {
+                                            set_input_files(&cr, &u, dropped, false);
+                                        }
+                                    }
+                                },
+                            );
+                        }
+                    }
+                    WindowEvent::Moved(_)
+                    | WindowEvent::Resized(_)
+                    | WindowEvent::Focused(true)
+                        if window.is_visible() =>
+                    {
+                        let mut do_autosave = false;
+                        {
+                            let mut c = ctrl_rc.borrow_mut();
+                            if !c.monitor_bounds_checked {
+                                c.monitor_bounds_checked = true;
+                                if let (Some(wx), Some(wy)) =
+                                    (c.settings.window_x, c.settings.window_y)
+                                {
+                                    let ui_w = ui.as_weak();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(u) = ui_w.upgrade() {
+                                            ensure_window_on_screen(u.window(), wx, wy);
+                                        }
+                                    });
+                                }
+                                if c.settings.window_maximized && !window.is_maximized() {
+                                    window.set_maximized(true);
+                                }
+                            } else {
+                                let maximized = window.is_maximized();
+                                let minimized = window.is_minimized();
+                                c.window_maximized = maximized;
+                                if !maximized && !minimized {
+                                    let pos = window.position();
+                                    if pos.x > -16000
+                                        && pos.y > -16000
+                                        && pos.x < 32000
+                                        && pos.y < 32000
+                                    {
+                                        c.last_normal_x = Some(pos.x);
+                                        c.last_normal_y = Some(pos.y);
+                                    }
+                                    let inner = window.size();
+                                    let sf = window.scale_factor().max(1.0);
+                                    let lw = (inner.width as f32 / sf).round() as i32;
+                                    let lh = (inner.height as f32 / sf).round() as i32;
+                                    if lw >= 880 && lh >= 580 {
+                                        c.last_normal_width = lw;
+                                        c.last_normal_height = lh;
+                                    }
+                                }
+                                do_autosave = true;
+                            }
+                        }
+                        if do_autosave {
+                            let ui_w = ui.as_weak();
+                            let ctrl_c = ctrl_rc.clone();
+                            ctrl_rc.borrow_mut().schedule_autosave(ui_w, ctrl_c);
                         }
                     }
                     _ => {}
@@ -1391,7 +1807,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Close handler: cancel active probes & persist window size + last config
+    // Close handler: cancel active probes & persist exact window state + geometry + last config
     {
         let ui_weak = ui.as_weak();
         let ctrl_weak = Rc::downgrade(&ctrl);
@@ -1400,14 +1816,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut c = ctrl_rc.borrow_mut();
                 c.autosave_timer.stop();
                 c.copy_timer.stop();
+                c.drop_batch_timer.stop();
                 if let Some(cancel) = c.active_cancel.take() {
                     cancel.store(true, Ordering::Relaxed);
                 }
+                let maximized = ui.window().is_maximized();
+                let minimized = ui.window().is_minimized();
+                c.window_maximized = maximized;
+                if !maximized && !minimized {
+                    let sz = ui.window().size();
+                    let sf = ui.window().scale_factor().max(1.0);
+                    let lw = (sz.width as f32 / sf).round() as i32;
+                    let lh = (sz.height as f32 / sf).round() as i32;
+                    if lw >= 880 && lh >= 580 {
+                        c.last_normal_width = lw;
+                        c.last_normal_height = lh;
+                    }
+                    let pos = ui.window().position();
+                    if pos.x > -16000 && pos.y > -16000 && pos.x < 32000 && pos.y < 32000 {
+                        c.last_normal_x = Some(pos.x);
+                        c.last_normal_y = Some(pos.y);
+                    }
+                }
+                c.sync_window_settings();
                 let cfg = c.read_encoding_config(&ui);
-                let sz = ui.window().size();
-                let sf = ui.window().scale_factor().max(1.0);
-                c.settings.window_width = (sz.width as f32 / sf).round() as i32;
-                c.settings.window_height = (sz.height as f32 / sf).round() as i32;
                 c.settings.last_config = Some(cfg.without_paths());
                 let _ = c.persistence.save_settings(&c.settings);
             }
@@ -1422,17 +1854,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ctrl_rc = ctrl.clone();
         st.on_probe_ready(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let mut c = ctrl_rc.borrow_mut();
-            let item = c.pending_probe.lock().ok().and_then(|mut g| g.take());
-            if let Some((seq, res)) = item {
-                if seq == c.probe_seq {
-                    match res {
-                        Ok(probe) => c.show_probe_result(&ui, probe),
-                        Err(FFprobeError::Cancelled) => {}
-                        Err(FFprobeError::Message(msg)) => c.show_probe_error(&ui, msg),
+            {
+                let mut c = ctrl_rc.borrow_mut();
+                let item = c.pending_probe.lock().ok().and_then(|mut g| g.take());
+                if let Some((seq, path, res)) = item {
+                    let is_current_seq = seq == c.probe_seq;
+                    if is_current_seq {
+                        c.probing_path = None;
                     }
+                    let is_active = c.active_file() == Some(path.as_str());
+                    match res {
+                        Ok(probe) => {
+                            c.probe_errors.remove(&path);
+                            c.probe_cache.insert(path.clone(), probe.clone());
+                            if is_active {
+                                c.show_probe_result(&ui, probe);
+                            } else {
+                                c.rebuild_command(&ui);
+                            }
+                        }
+                        Err(FFprobeError::Cancelled) => {}
+                        Err(FFprobeError::Message(msg)) => {
+                            c.probe_errors.insert(path.clone(), msg.clone());
+                            if is_active {
+                                c.show_probe_error(&ui, msg);
+                            } else {
+                                c.rebuild_command(&ui);
+                            }
+                        }
+                    }
+                    c.sync_batch_ui(&ui);
                 }
             }
+            pump_probe_queue(&ctrl_rc, &ui);
         });
     }
 
@@ -1443,21 +1897,149 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         st.on_browse_input(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
             let cur = ui.global::<AppState>().get_input_path().to_string();
-            let mut dlg = rfd::FileDialog::new().add_filter(
-                "Media Files",
-                &[
-                    "mp4", "mkv", "mov", "avi", "webm", "ts", "m2ts", "flv", "wmv", "mp3", "flac",
-                    "wav", "m4a", "ogg", "opus",
-                ],
-            );
+            let mut dlg = rfd::FileDialog::new().add_filter("Media Files", MEDIA_FILTER_EXTS);
             if let Some(parent) = Path::new(cur.trim()).parent() {
                 if parent.is_dir() {
                     dlg = dlg.set_directory(parent);
                 }
             }
-            if let Some(path) = dlg.pick_file() {
-                pick_input_file(&ctrl_rc, &ui, path.to_string_lossy().into_owned());
+            if let Some(paths) = dlg.pick_files() {
+                let picked: Vec<String> = paths
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                set_input_files(&ctrl_rc, &ui, picked, false);
             }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_add_batch_files(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let cur = ui.global::<AppState>().get_input_path().to_string();
+            let mut dlg = rfd::FileDialog::new().add_filter("Media Files", MEDIA_FILTER_EXTS);
+            if let Some(parent) = Path::new(cur.trim()).parent() {
+                if parent.is_dir() {
+                    dlg = dlg.set_directory(parent);
+                }
+            }
+            if let Some(paths) = dlg.pick_files() {
+                let picked: Vec<String> = paths
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                set_input_files(&ctrl_rc, &ui, picked, true);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_select_batch_file(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let need_probe = {
+                let mut c = ctrl_rc.borrow_mut();
+                let u = idx.max(0) as usize;
+                if u >= c.batch_files.len() {
+                    return;
+                }
+                c.active_batch_idx = u;
+                let active = c.batch_files[u].clone();
+                ui.global::<AppState>()
+                    .set_input_path(active.clone().into());
+                c.sync_active_probe_display(&ui);
+                c.sync_batch_ui(&ui);
+                c.rebuild_command(&ui);
+                if !c.probe_cache.contains_key(&active)
+                    && !c.probe_errors.contains_key(&active)
+                    && c.probing_path.as_deref() != Some(active.as_str())
+                {
+                    c.probe_queue.retain(|q| q != &active);
+                    Some(active)
+                } else {
+                    None
+                }
+            };
+            if let Some(p) = need_probe {
+                start_probe(&ctrl_rc, &ui, p);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_remove_batch_file(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let removed_probing = {
+                let mut c = ctrl_rc.borrow_mut();
+                let u = idx.max(0) as usize;
+                if u >= c.batch_files.len() {
+                    return;
+                }
+                let removed = c.batch_files.remove(u);
+                c.probe_queue.retain(|q| q != &removed);
+                let was_probing = c.probing_path.as_deref() == Some(removed.as_str());
+                if was_probing {
+                    if let Some(cancel) = c.active_cancel.take() {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                    c.probing_path = None;
+                }
+                if c.batch_files.is_empty() {
+                    c.active_batch_idx = 0;
+                    c.auto_output = true;
+                    c.last_probed_input.clear();
+                    ui.global::<AppState>().set_input_path("".into());
+                    c.suggest_output_path(&ui, false);
+                    c.show_clear_probe(&ui);
+                } else {
+                    if c.active_batch_idx >= c.batch_files.len() {
+                        c.active_batch_idx = c.batch_files.len() - 1;
+                    } else if u < c.active_batch_idx {
+                        c.active_batch_idx -= 1;
+                    }
+                    let active = c.batch_files[c.active_batch_idx].clone();
+                    c.last_probed_input = active.clone();
+                    ui.global::<AppState>().set_input_path(active.into());
+                    c.auto_output = true;
+                    c.suggest_output_path(&ui, false);
+                    c.sync_active_probe_display(&ui);
+                }
+                c.sync_batch_ui(&ui);
+                c.rebuild_command(&ui);
+                was_probing
+            };
+            if removed_probing {
+                pump_probe_queue(&ctrl_rc, &ui);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_clear_batch_files(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut c = ctrl_rc.borrow_mut();
+            if let Some(cancel) = c.active_cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            c.probing_path = None;
+            c.probe_queue.clear();
+            c.batch_files.clear();
+            c.active_batch_idx = 0;
+            c.auto_output = true;
+            c.last_probed_input.clear();
+            let st_g = ui.global::<AppState>();
+            st_g.set_input_path("".into());
+            c.suggest_output_path(&ui, false);
+            c.show_clear_probe(&ui);
+            c.sync_batch_ui(&ui);
+            c.rebuild_command(&ui);
         });
     }
 
@@ -1483,8 +2065,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ctrl_rc = ctrl.clone();
         st.on_reprobe_input(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let p = ui.global::<AppState>().get_input_path().trim().to_string();
-            if !p.is_empty() {
+            let first_probe = {
+                let mut c = ctrl_rc.borrow_mut();
+                if c.is_batch() {
+                    if let Some(cancel) = c.active_cancel.take() {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                    c.probing_path = None;
+                    c.probe_queue.clear();
+                    let all_files = c.batch_files.clone();
+                    for p in &all_files {
+                        c.probe_cache.remove(p);
+                        c.probe_errors.remove(p);
+                    }
+                    let active_opt = c.active_file().map(str::to_string);
+                    for p in &all_files {
+                        if active_opt.as_deref() == Some(p.as_str()) {
+                            c.probe_queue.push_front(p.clone());
+                        } else {
+                            c.probe_queue.push_back(p.clone());
+                        }
+                    }
+                    c.sync_active_probe_display(&ui);
+                    c.sync_batch_ui(&ui);
+                    c.probe_queue.pop_front()
+                } else {
+                    let p = ui.global::<AppState>().get_input_path().trim().to_string();
+                    if p.is_empty() {
+                        None
+                    } else {
+                        c.probe_cache.remove(&p);
+                        c.probe_errors.remove(&p);
+                        Some(p)
+                    }
+                }
+            };
+            if let Some(p) = first_probe {
                 start_probe(&ctrl_rc, &ui, p);
             }
         });
@@ -1496,7 +2112,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         st.on_input_text_edited(move |text| {
             let Some(ui) = ui_weak.upgrade() else { return };
             AppController::set_input_display(&ui, &text);
-            let c = ctrl_rc.borrow();
+            let mut c = ctrl_rc.borrow_mut();
+            let trimmed = text.trim().to_string();
+            if trimmed.is_empty() {
+                c.batch_files.clear();
+            } else if !c.is_batch() {
+                c.batch_files = vec![trimmed];
+                c.active_batch_idx = 0;
+            }
+            c.sync_batch_ui(&ui);
             c.suggest_output_path(&ui, false);
             c.rebuild_command(&ui);
         });
@@ -1550,6 +2174,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 st_g.set_output_path(path.to_string_lossy().into_owned().into());
                 c.rebuild_command(&ui);
             }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_browse_batch_output_dir(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let st_g = ui.global::<AppState>();
+            let cur = st_g.get_batch_output_dir().to_string();
+            let mut dlg = rfd::FileDialog::new();
+            let start_dir = if !cur.trim().is_empty() && Path::new(cur.trim()).is_dir() {
+                Some(Path::new(cur.trim()).to_path_buf())
+            } else {
+                ctrl_rc
+                    .borrow()
+                    .active_file()
+                    .and_then(|f| Path::new(f).parent().map(Path::to_path_buf))
+                    .filter(|d| d.is_dir())
+            };
+            if let Some(d) = start_dir {
+                dlg = dlg.set_directory(d);
+            }
+            if let Some(folder) = dlg.pick_folder() {
+                st_g.set_batch_output_dir(folder.to_string_lossy().into_owned().into());
+                ctrl_rc.borrow().rebuild_command(&ui);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_clear_batch_output_dir(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.global::<AppState>().set_batch_output_dir("".into());
+            ctrl_rc.borrow().rebuild_command(&ui);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_batch_output_changed(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ctrl_rc.borrow().rebuild_command(&ui);
         });
     }
 
@@ -1734,6 +2404,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = ui_weak.upgrade() else { return };
             let mut c = ctrl_rc.borrow_mut();
             if let Ok((settings, profiles)) = c.persistence.restore_all_defaults() {
+                c.last_normal_width = settings.window_width;
+                c.last_normal_height = settings.window_height;
+                c.last_normal_x = settings.window_x;
+                c.last_normal_y = settings.window_y;
+                c.window_maximized = settings.window_maximized;
                 c.settings = settings;
                 c.profiles = profiles;
                 c.apply_settings_to_ui(&ui);
@@ -1743,6 +2418,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 c.load_encoding_config(&ui, &cfg, true);
                 c.suggest_output_path(&ui, false);
                 c.rebuild_command(&ui);
+                ui.window().set_maximized(false);
+                ui.window().set_size(slint::LogicalSize::new(
+                    c.settings.window_width as f32,
+                    c.settings.window_height as f32,
+                ));
             }
             ui.global::<AppState>().set_modal_kind(0);
         });
@@ -2138,20 +2818,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             let shell = key_at(SHELL_KEYS, st_g.get_shell_idx());
+            let is_batch = st_g.get_is_batch_mode();
+            let skip_existing = key_at(OVERWRITE_KEYS, st_g.get_overwrite_idx()) == "skip";
             let (ext, body) = match shell {
-                "bash" => (
-                    "sh",
-                    format!("#!/usr/bin/env bash\nset -euo pipefail\n\n{cmd}\n"),
-                ),
+                "bash" => {
+                    let strict = if is_batch && skip_existing {
+                        "set -uo pipefail"
+                    } else {
+                        "set -euo pipefail"
+                    };
+                    ("sh", format!("#!/usr/bin/env bash\n{strict}\n\n{cmd}\n"))
+                }
                 "cmd" => ("bat", format!("@echo off\r\n{cmd}\r\n")),
                 _ => (
                     "ps1",
                     format!("$ErrorActionPreference = 'Stop'\r\n{cmd}\r\n"),
                 ),
             };
+            let default_name = if is_batch {
+                format!("batch_encode.{ext}")
+            } else {
+                format!("encode.{ext}")
+            };
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter("Script", &[ext])
-                .set_file_name(format!("encode.{ext}"))
+                .set_file_name(default_name)
                 .save_file()
             {
                 if std::fs::write(&path, body).is_ok() && shell == "bash" {

@@ -497,6 +497,9 @@ pub struct AppSettings {
     pub recent_files: Vec<String>,
     pub window_width: i32,
     pub window_height: i32,
+    pub window_x: Option<i32>,
+    pub window_y: Option<i32>,
+    pub window_maximized: bool,
     pub last_config: Option<EncodingConfig>,
 }
 
@@ -513,6 +516,9 @@ impl Default for AppSettings {
             recent_files: Vec::new(),
             window_width: 1280,
             window_height: 800,
+            window_x: None,
+            window_y: None,
+            window_maximized: false,
             last_config: None,
         }
     }
@@ -535,8 +541,11 @@ impl AppSettings {
         if self.default_output_suffix.trim().is_empty() {
             self.default_output_suffix = "_encoded".to_string();
         }
-        self.window_width = self.window_width.max(860);
-        self.window_height = self.window_height.max(560);
+        self.window_width = self.window_width.max(880);
+        self.window_height = self.window_height.max(580);
+        let valid_coord = |c: Option<i32>| c.filter(|&v| v > -16000 && v < 32000);
+        self.window_x = valid_coord(self.window_x);
+        self.window_y = valid_coord(self.window_y);
         self
     }
 }

@@ -1,3 +1,9 @@
+export struct BatchFileItem {
+    name: string,
+    meta: string,
+    has_error: bool,
+}
+
 export global AppState {
     // --- Top bar / Profiles / Theme ---
     in-out property <[string]> profile_names: [];
@@ -8,8 +14,11 @@ export global AppState {
     // --- Input / Probe / Output ---
     in-out property <bool> drag_over: false;
     in-out property <string> input_path: "";
-    in-out property <string> input_file_name: "Drop video or audio file here";
-    in-out property <string> input_file_dir: "or click to browse local media";
+    in-out property <string> input_file_name: "Drop video or audio files here";
+    in-out property <string> input_file_dir: "or click to browse single or batch files";
+    in-out property <[BatchFileItem]> batch_files: [];
+    in-out property <int> active_batch_idx: 0;
+    in-out property <bool> is_batch_mode: false;
     in-out property <[string]> recent_files: [];
     in-out property <string> probe_status: "No file analyzed yet.";
     in-out property <bool> probe_is_error: false;
@@ -23,6 +32,9 @@ export global AppState {
     in-out property <[string]> container_labels: [];
     in-out property <int> container_idx: 0;
     in-out property <string> output_path: "output.mp4";
+    in-out property <string> batch_output_dir: "";
+    in-out property <string> batch_output_suffix: "_encoded";
+    in-out property <string> batch_output_ext: ".mp4";
 
     // --- Video Tab ---
     in-out property <int> video_mode_idx: 0; // 0=encode, 1=copy, 2=none
@@ -230,11 +242,18 @@ export global AppState {
 
     // --- Callbacks ---
     callback browse_input();
+    callback add_batch_files();
+    callback select_batch_file(int);
+    callback remove_batch_file(int);
+    callback clear_batch_files();
     callback pick_recent_file(int);
     callback reprobe_input();
     callback input_text_edited(string);
     callback input_text_accepted(string);
     callback browse_output();
+    callback browse_batch_output_dir();
+    callback clear_batch_output_dir();
+    callback batch_output_changed();
     callback output_text_edited(string);
     callback container_changed(int);
 

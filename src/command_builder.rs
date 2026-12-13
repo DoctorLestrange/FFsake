@@ -1,6 +1,6 @@
 use crate::models::{EncodingConfig, ProbeResult};
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellStyle {
@@ -2071,7 +2071,11 @@ pub fn validate_and_build(
         commands.push(cmd1);
         commands.push(cmd2);
         if shell == ShellStyle::PowerShell {
-            format!("{s1}\nif ($?) {{\n{s2}\n}}")
+            if multiline {
+                format!("{s1}\nif ($?) {{\n{s2}\n}}")
+            } else {
+                format!("{s1}; if ($?) {{ {s2} }}")
+            }
         } else {
             format!("{s1} &&\n{s2}")
         }
@@ -2096,5 +2100,196 @@ pub fn validate_and_build(
         commands,
         formatted_command,
         messages: unique_msgs,
+    }
+}
+
+fn normalized_path_key(path: &str) -> String {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
+    let s = abs.to_string_lossy();
+    if cfg!(windows) {
+        s.replace('/', "\\").to_ascii_lowercase()
+    } else {
+        s.into_owned()
+    }
+}
+
+pub fn suggest_batch_output_path(
+    input_path: &str,
+    output_dir: &str,
+    suffix: &str,
+    ext_with_dot: &str,
+) -> String {
+    let inp = Path::new(input_path.trim());
+    let stem = inp
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("output");
+    let target_dir = if !output_dir.trim().is_empty() {
+        PathBuf::from(output_dir.trim())
+    } else if let Some(parent) = inp.parent().filter(|p| !p.as_os_str().is_empty()) {
+        parent.to_path_buf()
+    } else {
+        PathBuf::new()
+    };
+    let clean_ext = if ext_with_dot.starts_with('.') {
+        ext_with_dot.to_string()
+    } else if ext_with_dot.is_empty() {
+        String::new()
+    } else {
+        format!(".{ext_with_dot}")
+    };
+    target_dir
+        .join(format!("{stem}{suffix}{clean_ext}"))
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub struct BatchBuildOptions<'a> {
+    pub inputs: &'a [String],
+    pub probes: &'a HashMap<String, ProbeResult>,
+    pub output_dir: &'a str,
+    pub suffix: &'a str,
+}
+
+pub fn validate_and_build_batch(
+    config: &EncodingConfig,
+    batch: &BatchBuildOptions<'_>,
+    ffmpeg_executable: &str,
+    shell: ShellStyle,
+    multiline: bool,
+) -> BuildResult {
+    if batch.inputs.is_empty() {
+        return validate_and_build(config, None, ffmpeg_executable, shell, multiline);
+    }
+    if batch.inputs.len() == 1 {
+        let mut single = config.clone();
+        single.input_path = batch.inputs[0].clone();
+        let probe = batch.probes.get(&single.input_path);
+        return validate_and_build(&single, probe, ffmpeg_executable, shell, multiline);
+    }
+
+    let container_spec = find_container_spec(&config.container);
+    let mut used_outputs: HashSet<String> = HashSet::new();
+    let mut commands = Vec::new();
+    let mut formatted_items = Vec::new();
+    let mut seen_msgs: HashSet<ValidationMessage> = HashSet::new();
+    let mut messages = Vec::new();
+    let mut auto_disambiguated = false;
+
+    for input_path in batch.inputs {
+        let trimmed_in = input_path.trim();
+        if trimmed_in.is_empty() {
+            continue;
+        }
+        let mut candidate_out = suggest_batch_output_path(
+            trimmed_in,
+            batch.output_dir,
+            batch.suffix,
+            container_spec.ext,
+        );
+        let mut out_key = normalized_path_key(&candidate_out);
+        if used_outputs.contains(&out_key) {
+            auto_disambiguated = true;
+            let mut n = 2usize;
+            loop {
+                let numbered_suffix = format!("_{n}{}", batch.suffix);
+                let alt = suggest_batch_output_path(
+                    trimmed_in,
+                    batch.output_dir,
+                    &numbered_suffix,
+                    container_spec.ext,
+                );
+                let alt_key = normalized_path_key(&alt);
+                if !used_outputs.contains(&alt_key) && !same_filesystem_path(trimmed_in, &alt) {
+                    candidate_out = alt;
+                    out_key = alt_key;
+                    break;
+                }
+                n += 1;
+            }
+        }
+        used_outputs.insert(out_key);
+
+        let mut item_cfg = config.clone();
+        item_cfg.input_path = trimmed_in.to_string();
+        item_cfg.output_path = candidate_out;
+        let probe = batch.probes.get(trimmed_in);
+        let item_res = validate_and_build(&item_cfg, probe, ffmpeg_executable, shell, multiline);
+
+        commands.extend(item_res.commands);
+        formatted_items.push(item_res.formatted_command);
+
+        let fname = Path::new(trimmed_in)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(trimmed_in);
+        for mut msg in item_res.messages {
+            if msg.level == MessageLevel::Error {
+                msg.message = format!("[{fname}] {}", msg.message);
+            }
+            if seen_msgs.insert(msg.clone()) {
+                messages.push(msg);
+            }
+        }
+    }
+
+    if auto_disambiguated {
+        let info = ValidationMessage::new(
+            MessageLevel::Info,
+            "Duplicate output filenames in target folder were numbered automatically (_2, _3...).",
+        );
+        if seen_msgs.insert(info.clone()) {
+            messages.push(info);
+        }
+    }
+
+    if config.filters.subtitle_mode == "burn"
+        && !config.filters.subtitle_burn_path.trim().is_empty()
+        && !container_spec.audio_only
+        && config.container != "gif"
+    {
+        let info = ValidationMessage::new(
+            MessageLevel::Info,
+            "Subtitle burn-in applies the chosen external subtitle file to every video in the batch.",
+        );
+        if seen_msgs.insert(info.clone()) {
+            messages.push(info);
+        }
+    }
+
+    let count_msg = ValidationMessage::new(
+        MessageLevel::Info,
+        format!(
+            "Batch mode: {} files queued ({} {}).",
+            formatted_items.len(),
+            commands.len(),
+            if commands.len() == 1 {
+                "command"
+            } else {
+                "commands"
+            }
+        ),
+    );
+    messages.push(count_msg);
+
+    let formatted_command = if multiline {
+        formatted_items.join("\n\n")
+    } else if shell == ShellStyle::PowerShell {
+        formatted_items.join("; ")
+    } else if config.trim_mux.overwrite == "skip" {
+        if shell == ShellStyle::Cmd {
+            formatted_items.join(" & ")
+        } else {
+            formatted_items.join("; ")
+        }
+    } else {
+        formatted_items.join(" && ")
+    };
+
+    BuildResult {
+        commands,
+        formatted_command,
+        messages,
     }
 }

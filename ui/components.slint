@@ -5,10 +5,11 @@ export component FButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary: false;
     in property <bool> ghost: false;
+    in property <bool> compact: false;
     in property <bool> enabled: true;
     callback clicked();
 
-    height: 32px;
+    height: compact ? 25px : 32px;
     border-radius: 6px;
     border-width: (ghost && !ta.has-hover) ? 0px : 1px;
     border-color: !enabled ? Theme.border
@@ -26,12 +27,12 @@ export component FButton inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: root.compact ? 8px : 12px;
+        padding-right: root.compact ? 8px : 12px;
         alignment: center;
         Text {
             text: root.text;
-            font-size: 12.5px;
+            font-size: root.compact ? 11.5px : 12.5px;
             font-weight: root.primary ? 650 : 500;
             color: !root.enabled ? Theme.text_muted
                 : root.primary ? Theme.accent_text

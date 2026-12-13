@@ -5,7 +5,7 @@
 
   <p>
     <a href="https://github.com/DoctorLestrange/FFsake/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-cargo%20test-3a3a3a?style=flat-square" alt="CI" /></a>
-    <a href="https://github.com/DoctorLestrange/FFsake/releases"><img src="https://img.shields.io/badge/release-v0.1.0-D98A3C?style=flat-square" alt="Release v0.1.0" /></a>
+    <a href="https://github.com/DoctorLestrange/FFsake/releases"><img src="https://img.shields.io/badge/release-v0.2.0-D98A3C?style=flat-square" alt="Release v0.2.0" /></a>
     <img src="https://img.shields.io/badge/rust-stable-3a3a3a?style=flat-square" alt="Rust" />
     <img src="https://img.shields.io/badge/UI-Slint-3a3a3a?style=flat-square" alt="Slint" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3a3a3a?style=flat-square" alt="MIT License" /></a>
@@ -30,18 +30,19 @@
   - Scaling policies (`Allow Downscale & Upscale`, `Downscale Only`, `Upscale Only`) and algorithms (`lanczos`, `bicubic`, `spline`, `bilinear`, `area`, `neighbor`).
 - **Real-Time Validation**: Catches same-file overwrite errors, container/codec mismatches, invalid timestamps/FPS, unsupported Opus sample rates, and stream-copy vs. filter conflicts.
 - **Multi-Shell Output**: Proper quoting and line-continuation for **PowerShell**, **CMD**, and **Bash / Zsh**, clipboard copy, and script export (`.ps1`, `.bat`, `.sh`).
-- **Persistent Profiles & Dual Themes**: 9 built-in profiles, custom saved profiles, persistent settings/config across launches, restore-defaults options, pure neutral **Dark Graphite** (zero blue tint), and eye-friendly **Soft Off-White** light mode.
+- **Multi-File Batch Queue**: Select or drop multiple media files together, inspect individual streams in the queue, configure a shared suffix/output folder, and construct batch commands with per-file scaling and validation.
+- **Persistent Profiles, Window Geometry & Dual Themes**: 9 built-in profiles, custom saved profiles, persistent settings/config and window maximized/size/position state across launches, restore-defaults options, pure neutral **Dark Graphite** (zero blue tint), and eye-friendly **Soft Off-White** light mode.
 
 ---
 
-## Download Standalone App (`v0.1.0`)
+## Download Standalone App (`v0.2.0`)
 
 Prebuilt native executables (requiring **no Rust, or external UI libraries**) are available on the [**Releases**](https://github.com/DoctorLestrange/FFsake/releases) page:
 
 | Platform | Archive | Notes |
 | --- | --- | --- |
-| **Windows (x64)** | `FFsake-v0.1.0-windows-x64.zip` | Extract and launch `FFsake.exe` |
-| **Linux (x64)** | `FFsake-v0.1.0-linux-x64.tar.gz` | Extract and run `./FFsake` |
+| **Windows (x64)** | `FFsake-v0.2.0-windows-x64.zip` | Extract and launch `FFsake.exe` |
+| **Linux (x64)** | `FFsake-v0.2.0-linux-x64.tar.gz` | Extract and run `./FFsake` |
 
 > **FFmpeg Requirement:** FFsake uses `ffmpeg` and `ffprobe` on your system `PATH` (or placed next to the `FFsake` executable, or configured under **Settings**).
 

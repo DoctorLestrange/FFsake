@@ -46,7 +46,7 @@ export component Sidebar inherits Rectangle {
                 title: "INPUT SOURCE";
 
                 Rectangle {
-                    height: 80px;
+                    height: 76px;
                     border-radius: 8px;
                     border-width: 1.5px;
                     background: AppState.drag_over ? Theme.accent_subtle : Theme.bg_input;
@@ -89,19 +89,19 @@ export component Sidebar inherits Rectangle {
                     }
                     FButton {
                         horizontal-stretch: 1;
-                        text: "Recent";
-                        clicked => { recent-popup.show(); }
+                        text: "+ Add...";
+                        clicked => { AppState.add_batch_files(); }
                     }
                     FButton {
                         horizontal-stretch: 1;
-                        text: "Re-probe";
-                        clicked => { AppState.reprobe_input(); }
+                        text: "Recent";
+                        clicked => { recent-popup.show(); }
                     }
                 }
 
                 recent-popup := PopupWindow {
                     x: 14px;
-                    y: 162px;
+                    y: 158px;
                     width: 280px;
                     height: min(240px, max(40px, max(1, AppState.recent_files.length) * 30px + 10px));
 
@@ -161,11 +161,138 @@ export component Sidebar inherits Rectangle {
                     }
                 }
 
-                FInput {
-                    text <=> AppState.input_path;
-                    placeholder: "Path to input media file...";
-                    edited(t) => { AppState.input_text_edited(t); }
-                    accepted(t) => { AppState.input_text_accepted(t); }
+                if !AppState.is_batch_mode : HorizontalLayout {
+                    spacing: 6px;
+                    FInput {
+                        horizontal-stretch: 1;
+                        text <=> AppState.input_path;
+                        placeholder: "Path to input media file...";
+                        edited(t) => { AppState.input_text_edited(t); }
+                        accepted(t) => { AppState.input_text_accepted(t); }
+                    }
+                    FButton {
+                        text: "Probe";
+                        enabled: AppState.input_path != "";
+                        clicked => { AppState.reprobe_input(); }
+                    }
+                }
+
+                if AppState.is_batch_mode : VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "QUEUE (" + AppState.batch_files.length + " FILES)";
+                            font-size: 10.5px;
+                            font-weight: 700;
+                            letter-spacing: 0.5px;
+                            color: Theme.text_secondary;
+                            vertical-alignment: center;
+                        }
+                        FButton {
+                            compact: true;
+                            text: "Re-probe";
+                            clicked => { AppState.reprobe_input(); }
+                        }
+                        FButton {
+                            compact: true;
+                            text: "Clear";
+                            clicked => { AppState.clear_batch_files(); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: min(176px, max(36px, AppState.batch_files.length * 32px + 8px));
+                        background: Theme.bg_input;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: 7px;
+                        clip: true;
+
+                        ScrollView {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            content-width: self.visible-width;
+                            content-height: max(self.visible-height, bq-col.preferred-height);
+
+                            bq-col := VerticalLayout {
+                                width: parent.visible-width;
+                                padding: 4px;
+                                spacing: 2px;
+
+                                for item[idx] in AppState.batch_files : Rectangle {
+                                    height: 30px;
+                                    border-radius: 5px;
+                                    border-width: idx == AppState.active_batch_idx ? 1px : 0px;
+                                    border-color: Theme.accent;
+                                    background: idx == AppState.active_batch_idx ? Theme.accent_subtle
+                                        : bq-ta.has-hover ? Theme.bg_button_hover : transparent;
+
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 4px;
+                                        spacing: 6px;
+
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            bq-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { AppState.select_batch_file(idx); }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Text {
+                                                    text: (idx + 1) + ".";
+                                                    font-size: 11px;
+                                                    color: idx == AppState.active_batch_idx ? Theme.accent : Theme.text_muted;
+                                                    vertical-alignment: center;
+                                                }
+                                                Text {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    text: item.name;
+                                                    font-size: 12px;
+                                                    font-weight: idx == AppState.active_batch_idx ? 600 : 400;
+                                                    color: Theme.text_primary;
+                                                    overflow: elide;
+                                                    vertical-alignment: center;
+                                                }
+                                                if item.meta != "" : Text {
+                                                    text: item.meta;
+                                                    font-size: 10.5px;
+                                                    color: item.has_error ? Theme.error : Theme.text_muted;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            width: 22px;
+                                            height: 22px;
+                                            y: 4px;
+                                            border-radius: 4px;
+                                            background: rm-ta.has-hover ? Theme.bg_button_pressed : transparent;
+                                            rm-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { AppState.remove_batch_file(idx); }
+                                            }
+                                            Text {
+                                                text: "×";
+                                                font-size: 14px;
+                                                color: rm-ta.has-hover ? Theme.error : Theme.text_muted;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -218,7 +345,7 @@ export component Sidebar inherits Rectangle {
                     }
                 }
 
-                HorizontalLayout {
+                if !AppState.is_batch_mode : HorizontalLayout {
                     spacing: 6px;
                     FInput {
                         horizontal-stretch: 1;
@@ -229,6 +356,60 @@ export component Sidebar inherits Rectangle {
                     FButton {
                         text: "Save As...";
                         clicked => { AppState.browse_output(); }
+                    }
+                }
+
+                if AppState.is_batch_mode : VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            width: 56px;
+                            text: "Suffix:";
+                            font-size: 12.5px;
+                            color: Theme.text_secondary;
+                            vertical-alignment: center;
+                        }
+                        FInput {
+                            horizontal-stretch: 1;
+                            text <=> AppState.batch_output_suffix;
+                            placeholder: "_encoded";
+                            edited(_) => { AppState.batch_output_changed(); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            width: 56px;
+                            text: "Folder:";
+                            font-size: 12.5px;
+                            color: Theme.text_secondary;
+                            vertical-alignment: center;
+                        }
+                        FInput {
+                            horizontal-stretch: 1;
+                            text <=> AppState.batch_output_dir;
+                            placeholder: "Same as each input";
+                            edited(_) => { AppState.batch_output_changed(); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        FButton {
+                            horizontal-stretch: 1;
+                            text: "Choose Folder...";
+                            clicked => { AppState.browse_batch_output_dir(); }
+                        }
+                        if AppState.batch_output_dir != "" : FButton {
+                            text: "Same as Input";
+                            clicked => { AppState.clear_batch_output_dir(); }
+                        }
+                    }
+                    Text {
+                        text: "Saves as <name>" + AppState.batch_output_suffix + AppState.batch_output_ext;
+                        font-size: 11px;
+                        color: Theme.text_muted;
+                        wrap: word-wrap;
                     }
                 }
             }

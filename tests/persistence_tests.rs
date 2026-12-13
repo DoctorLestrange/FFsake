@@ -22,12 +22,22 @@ fn test_settings_and_profiles_persistence_and_restore() {
     settings.theme = "light".into();
     settings.shell_style = "bash".into();
     settings.default_output_suffix = "_rust".into();
+    settings.window_maximized = true;
+    settings.window_x = Some(240);
+    settings.window_y = Some(120);
+    settings.window_width = 1360;
+    settings.window_height = 840;
     pm.save_settings(&settings).unwrap();
 
     let reloaded = pm.load_settings();
     assert_eq!(reloaded.theme, "light");
     assert_eq!(reloaded.shell_style, "bash");
     assert_eq!(reloaded.default_output_suffix, "_rust");
+    assert!(reloaded.window_maximized);
+    assert_eq!(reloaded.window_x, Some(240));
+    assert_eq!(reloaded.window_y, Some(120));
+    assert_eq!(reloaded.window_width, 1360);
+    assert_eq!(reloaded.window_height, 840);
 
     let builtins = get_builtin_profiles().len();
     let cfg = EncodingConfig {
@@ -63,8 +73,10 @@ fn test_settings_and_profiles_persistence_and_restore() {
 #[test]
 fn test_partial_json_resilience() {
     let bad: AppSettings =
-        serde_json::from_str(r#"{"theme":"purple","window_width":100}"#).unwrap();
+        serde_json::from_str(r#"{"theme":"purple","window_width":100,"window_x":-32000}"#).unwrap();
     let norm = bad.normalized();
     assert_eq!(norm.theme, "dark");
-    assert_eq!(norm.window_width, 860);
+    assert_eq!(norm.window_width, 880);
+    assert_eq!(norm.window_x, None);
+    assert!(!norm.window_maximized);
 }
