@@ -3053,3 +3053,133 @@ fn resolve_runner_executable() -> Option<std::path::PathBuf> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::platform::software_renderer::{
+        MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
+    };
+    use slint::platform::{
+        set_platform, Platform, PointerEventButton, WindowAdapter, WindowEvent as SlintWinEv,
+    };
+    use std::rc::Rc;
+
+    struct DummyPlatform {
+        win: Rc<MinimalSoftwareWindow>,
+    }
+    impl Platform for DummyPlatform {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(self.win.clone())
+        }
+    }
+
+    #[test]
+    fn test_fcombo_scale_preset_click_reveals_scaling_controls() {
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        win.set_size(slint::PhysicalSize::new(1220, 1100));
+        let _ = set_platform(Box::new(DummyPlatform { win: win.clone() }));
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("ffsake_ui_scale_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        let ui = MainWindow::new().unwrap();
+        let persistence = PersistenceManager::new(Some(tmp_dir.clone()));
+        let mut c = AppController::new(persistence);
+        c.populate_static_models(&ui);
+        c.apply_settings_to_ui(&ui);
+        c.populate_profile_combo(&ui, None);
+        c.populate_stream_pickers(&ui, None);
+        let cfg = EncodingConfig::default();
+        c.load_encoding_config(&ui, &cfg, false);
+        c.rebuild_command(&ui);
+
+        let st = ui.global::<AppState>();
+        assert_eq!(st.get_scale_preset_idx(), 0);
+        assert!(!st.get_scale_show_details());
+
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = Rc::new(RefCell::new(c));
+        {
+            let ui_w = ui_weak.clone();
+            let cr = ctrl_rc.clone();
+            st.on_scale_preset_changed(move |idx| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                let st_g = ui.global::<AppState>();
+                let preset_key = key_at(SCALE_PRESET_KEYS, idx);
+                st_g.set_scale_show_details(preset_key != "source");
+                let mut c = cr.borrow_mut();
+                if preset_pixels(preset_key).is_some() {
+                    c.apply_scale_preset_dimensions(&ui, preset_key);
+                }
+                c.update_scale_summary(&ui);
+                c.rebuild_command(&ui);
+            });
+        }
+
+        let mut buf1 = vec![PremultipliedRgbaColor::default(); 1220 * 1100];
+        win.draw_if_needed(|renderer| {
+            renderer.render(&mut buf1, 1220);
+        });
+
+        // Open Target Resolution FCombo and click "Custom Dimensions..." (index 7).
+        win.dispatch_event(SlintWinEv::PointerMoved {
+            position: slint::LogicalPosition::new(750.0, 522.0),
+        });
+        win.dispatch_event(SlintWinEv::PointerPressed {
+            position: slint::LogicalPosition::new(750.0, 522.0),
+            button: PointerEventButton::Left,
+        });
+        win.dispatch_event(SlintWinEv::PointerReleased {
+            position: slint::LogicalPosition::new(750.0, 522.0),
+            button: PointerEventButton::Left,
+        });
+        let mut tmp = vec![PremultipliedRgbaColor::default(); 1220 * 1100];
+        win.draw_if_needed(|renderer| {
+            renderer.render(&mut tmp, 1220);
+        });
+
+        win.dispatch_event(SlintWinEv::PointerMoved {
+            position: slint::LogicalPosition::new(750.0, 770.0),
+        });
+        win.dispatch_event(SlintWinEv::PointerPressed {
+            position: slint::LogicalPosition::new(750.0, 770.0),
+            button: PointerEventButton::Left,
+        });
+        win.dispatch_event(SlintWinEv::PointerReleased {
+            position: slint::LogicalPosition::new(750.0, 770.0),
+            button: PointerEventButton::Left,
+        });
+
+        assert_eq!(st.get_scale_preset_idx(), 7);
+        assert!(
+            st.get_scale_show_details(),
+            "Selecting Custom Dimensions must invoke scale_preset_changed and show scaling controls"
+        );
+        assert!(st.get_generated_command().contains("-vf "));
+
+        let mut buf2 = vec![PremultipliedRgbaColor::default(); 1220 * 1100];
+        win.draw_if_needed(|renderer| {
+            renderer.render(&mut buf2, 1220);
+        });
+
+        // Verify pixels in the newly expanded controls region (y=555..730) actually rendered.
+        let mut detail_diff = 0usize;
+        for y in 555..730 {
+            for x in 380..1150 {
+                let p1 = buf1[y * 1220 + x];
+                let p2 = buf2[y * 1220 + x];
+                if (p1.red, p1.green, p1.blue) != (p2.red, p2.green, p2.blue) {
+                    detail_diff += 1;
+                }
+            }
+        }
+        assert!(
+            detail_diff > 1000,
+            "Expanded resolution/scaling rows should render visibly (diff pixels={detail_diff})"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}

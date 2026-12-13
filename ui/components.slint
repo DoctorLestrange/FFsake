@@ -681,8 +681,8 @@ export component FCombo inherits Rectangle {
                             mouse-cursor: pointer;
                             clicked => {
                                 root.current-index = idx;
-                                popup.close();
                                 root.selected(idx);
+                                popup.close();
                             }
                         }
                         HorizontalLayout {

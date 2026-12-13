@@ -2,6 +2,17 @@
 
 All notable changes to **FFsake** will be documented in this file.
 
+## [0.3.1] - 2026-12-13
+
+### Added
+- **OS-Enforced CPU Cores / Threads Control (`FFsake Runner`)**: Added optional CPU core/thread budgeting directly at the OS kernel/process level without relying on FFmpeg's `-threads` option:
+  - Modes: **Auto (All Cores)**, **Limit Threads** (with SMT-aware **Physical first** ordering via `GetLogicalProcessorInformationEx` on Windows and `/sys/devices/system/cpu/cpu*/topology/thread_siblings_list` on Linux), and **Specific Cores...** 8-column core picker modal with quick presets (**All**, **First Half**, **Physical Cores**, **Even IDs**, **Odd IDs**, **Core 0 Only**).
+  - Enforced both at spawn (`CREATE_SUSPENDED` + `SetProcessAffinityMask` + `NtResumeProcess` on Windows; `pre_exec` + `sched_setaffinity` on Linux) and live mid-encode across threads, with persistent `RunnerSettings` and live `[CPU]` console logging.
+  - On macOS, `MacCpuGovernor` samples child CPU usage via `proc_pidinfo` (`PROC_PIDTASKINFO`) + `mach_timebase_info` and enforces the thread budget with a nanosecond token-bucket `SIGSTOP`/`SIGCONT` loop synchronized cleanly with manual **Pause / Continue**.
+
+### Fixed
+- **Dropdown (`FCombo`) & Popup Menu Callback Execution**: Fixed a Slint `PopupWindow` lifecycle bug where calling `.close()` before invoking callbacks inside `TouchArea.clicked` aborted subsequent callback statements—fixing **Target Resolution** failing to reveal additional resolution/scaling controls when switching from **Source (Original — no scaling)** to presets or **Custom Dimensions...**, as well as ensuring all `FCombo`, **Restore Defaults**, and **Recent Files** popup selections execute reliably.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

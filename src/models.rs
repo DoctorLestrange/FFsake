@@ -559,6 +559,10 @@ pub struct RunnerSettings {
     pub ffmpeg_path: String,
     pub ffprobe_path: String,
     pub auto_scroll: bool,
+    pub cpu_limit_mode: String, // "all" | "count" | "custom"
+    pub cpu_thread_count: i32,
+    pub cpu_prefer_physical: bool,
+    pub cpu_custom_cores: Vec<usize>,
     pub window_width: i32,
     pub window_height: i32,
     pub window_x: Option<i32>,
@@ -568,11 +572,18 @@ pub struct RunnerSettings {
 
 impl Default for RunnerSettings {
     fn default() -> Self {
+        let total = std::thread::available_parallelism()
+            .map(|n| n.get() as i32)
+            .unwrap_or(4);
         Self {
             theme: "dark".to_string(),
             ffmpeg_path: "ffmpeg".to_string(),
             ffprobe_path: "ffprobe".to_string(),
             auto_scroll: true,
+            cpu_limit_mode: "all".to_string(),
+            cpu_thread_count: (total / 2).max(1),
+            cpu_prefer_physical: true,
+            cpu_custom_cores: Vec::new(),
             window_width: 1120,
             window_height: 760,
             window_x: None,
@@ -593,6 +604,13 @@ impl RunnerSettings {
         if self.ffprobe_path.trim().is_empty() {
             self.ffprobe_path = "ffprobe".to_string();
         }
+        if !matches!(self.cpu_limit_mode.as_str(), "all" | "count" | "custom") {
+            self.cpu_limit_mode = "all".to_string();
+        }
+        if cfg!(target_os = "macos") && self.cpu_limit_mode == "custom" {
+            self.cpu_limit_mode = "count".to_string();
+        }
+        self.cpu_thread_count = self.cpu_thread_count.max(1);
         self.window_width = self.window_width.max(760);
         self.window_height = self.window_height.max(540);
         let valid_coord = |c: Option<i32>| c.filter(|&v| v > -16000 && v < 32000);

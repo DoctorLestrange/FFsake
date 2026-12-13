@@ -1,4 +1,5 @@
 pub mod command_builder;
+pub mod cpu_affinity;
 pub mod ffprobe;
 pub mod models;
 pub mod persistence;

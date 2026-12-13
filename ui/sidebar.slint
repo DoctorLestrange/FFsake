@@ -140,8 +140,8 @@ export component Sidebar inherits Rectangle {
                                     r-ta := TouchArea {
                                         mouse-cursor: pointer;
                                         clicked => {
-                                            recent-popup.close();
                                             AppState.pick_recent_file(idx);
+                                            recent-popup.close();
                                         }
                                     }
                                     HorizontalLayout {

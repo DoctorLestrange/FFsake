@@ -1,8 +1,14 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { FBadge, FButton, FCheck, FFormRow, FGroup, FInput } from "components.slint";
+import { FBadge, FButton, FCheck, FCombo, FFormRow, FGroup, FInput, FSpin } from "components.slint";
 
 export { Theme }
+
+export struct CpuCoreChip {
+    id: int,
+    label: string,
+    selected: bool,
+}
 
 export struct RunnerJobRow {
     index_text: string,
@@ -54,10 +60,22 @@ export global RunnerState {
     in-out property <bool> auto_scroll: true;
     in-out property <string> copy_log_text: "Copy Log";
 
-    // Modals (0=none, 1=settings, 2=confirm close)
+    // Modals (0=none, 1=settings, 2=confirm close, 3=cpu core picker)
     in-out property <int> modal_kind: 0;
     in-out property <string> dlg_ffmpeg_path: "ffmpeg";
     in-out property <string> dlg_ffprobe_path: "ffprobe";
+
+    // OS-Level CPU Core / Thread Control
+    in-out property <[string]> cpu_mode_labels: ["Auto (All Cores)", "Limit Threads", "Specific Cores..."];
+    in-out property <int> cpu_mode_idx: 0; // 0=all, 1=count, 2=custom
+    in-out property <int> cpu_max_cores: 1;
+    in-out property <int> cpu_thread_count: 1;
+    in-out property <bool> cpu_prefer_physical: true;
+    in-out property <bool> cpu_supports_custom_mask: true;
+    in-out property <bool> cpu_is_macos_quota: false;
+    in-out property <string> cpu_summary_text: "All";
+    in-out property <[[CpuCoreChip]]> cpu_core_rows: [];
+    in-out property <string> cpu_modal_summary: "";
 
     // Callbacks
     callback toggle_theme();
@@ -86,6 +104,14 @@ export global RunnerState {
     callback apply_pending_ipc();
     callback dismiss_pending_ipc();
     callback confirm_force_close();
+
+    callback cpu_mode_changed(int);
+    callback cpu_count_changed(int);
+    callback cpu_prefer_physical_toggled(bool);
+    callback open_cpu_modal();
+    callback toggle_cpu_core(int);
+    callback apply_cpu_preset(string);
+    callback save_cpu_modal();
 }
 
 component ProgressBarTrack inherits Rectangle {
@@ -163,7 +189,7 @@ export component RunnerWindow inherits Window {
                         color: Theme.text_primary;
                     }
                     Text {
-                        text: "Detached FFmpeg Executor · Single-Instance · v0.3.0";
+                        text: "Detached FFmpeg Executor · Single-Instance · v0.3.1";
                         font-size: 10.5px;
                         color: Theme.text_muted;
                     }
@@ -652,6 +678,69 @@ export component RunnerWindow inherits Window {
                             clicked => { RunnerState.open_output_folder(); }
                         }
                     }
+
+                    // OS CPU Core / Thread Allocation (strict OS kernel affinity / quota, independent of FFmpeg -threads)
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.border;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 32px;
+
+                        Text {
+                            text: "CPU Cores:";
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: Theme.text_secondary;
+                            vertical-alignment: center;
+                        }
+
+                        FCombo {
+                            width: 172px;
+                            model: RunnerState.cpu_mode_labels;
+                            current-index <=> RunnerState.cpu_mode_idx;
+                            selected(idx) => { RunnerState.cpu_mode_changed(idx); }
+                        }
+
+                        if RunnerState.cpu_mode_idx == 1 : FSpin {
+                            width: 132px;
+                            minimum: 1;
+                            maximum: RunnerState.cpu_max_cores;
+                            suffix: " / " + RunnerState.cpu_max_cores;
+                            value <=> RunnerState.cpu_thread_count;
+                            value-changed(v) => { RunnerState.cpu_count_changed(v); }
+                        }
+
+                        if RunnerState.cpu_mode_idx == 1 && RunnerState.cpu_supports_custom_mask : VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            FCheck {
+                                text: "Physical first";
+                                wrap_label: false;
+                                checked <=> RunnerState.cpu_prefer_physical;
+                                toggled(c) => { RunnerState.cpu_prefer_physical_toggled(c); }
+                            }
+                        }
+
+                        if RunnerState.cpu_mode_idx == 2 && RunnerState.cpu_supports_custom_mask : VerticalLayout {
+                            alignment: center;
+                            FButton {
+                                text: "Select Cores...";
+                                clicked => { RunnerState.open_cpu_modal(); }
+                            }
+                        }
+
+                        Rectangle { horizontal-stretch: 1; }
+
+                        VerticalLayout {
+                            alignment: center;
+                            FBadge {
+                                text: RunnerState.cpu_summary_text;
+                            }
+                        }
+                    }
                 }
             }
 
@@ -878,6 +967,118 @@ export component RunnerWindow inherits Window {
                     FButton {
                         text: "Terminate & Close";
                         clicked => { RunnerState.confirm_force_close(); }
+                    }
+                }
+            }
+        }
+
+        // Select Specific CPU Cores Modal (Windows / Linux)
+        if RunnerState.modal_kind == 3 : Rectangle {
+            width: 600px;
+            height: min(parent.height - 40px, cpu-col.preferred-height);
+            background: Theme.bg_surface;
+            border-width: 1px;
+            border-color: Theme.border_strong;
+            border-radius: 10px;
+
+            cpu-col := VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "Select CPU Cores / Logical Threads";
+                        font-size: 15px;
+                        font-weight: 700;
+                        color: Theme.text_primary;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: RunnerState.cpu_modal_summary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Theme.accent;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text {
+                    text: "Enforced at OS kernel level via CPU process affinity (FFmpeg and all encoder worker pools strictly use only selected cores).";
+                    font-size: 11.5px;
+                    color: Theme.text_secondary;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    FButton { compact: true; text: "All"; clicked => { RunnerState.apply_cpu_preset("all"); } }
+                    FButton { compact: true; text: "First Half"; clicked => { RunnerState.apply_cpu_preset("half"); } }
+                    FButton { compact: true; text: "Physical Cores"; clicked => { RunnerState.apply_cpu_preset("physical"); } }
+                    FButton { compact: true; text: "Even IDs"; clicked => { RunnerState.apply_cpu_preset("even"); } }
+                    FButton { compact: true; text: "Odd IDs"; clicked => { RunnerState.apply_cpu_preset("odd"); } }
+                    FButton { compact: true; text: "Core 0 Only"; clicked => { RunnerState.apply_cpu_preset("first"); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                Rectangle {
+                    height: min(260px, max(54px, RunnerState.cpu_core_rows.length * 40px + 12px));
+                    background: Theme.bg_input;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: 7px;
+                    clip: true;
+
+                    ScrollView {
+                        width: parent.width;
+                        height: parent.height;
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 6px;
+                            for row in RunnerState.cpu_core_rows : HorizontalLayout {
+                                spacing: 6px;
+                                for chip in row : Rectangle {
+                                    height: 32px;
+                                    horizontal-stretch: 1;
+                                    if chip.id >= 0 : Rectangle {
+                                        width: 100%;
+                                        height: 100%;
+                                        border-radius: 5px;
+                                        border-width: 1px;
+                                        border-color: chip.selected ? Theme.accent : Theme.border;
+                                        background: chip.selected ? Theme.accent_subtle
+                                            : chip-ta.has-hover ? Theme.bg_button_hover : Theme.bg_elevated;
+                                        chip-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { RunnerState.toggle_cpu_core(chip.id); }
+                                        }
+                                        Text {
+                                            text: chip.label;
+                                            font-size: 11.5px;
+                                            font-weight: chip.selected ? 700 : 500;
+                                            color: chip.selected ? Theme.accent : Theme.text_primary;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { horizontal-stretch: 1; }
+                    FButton {
+                        text: "Cancel";
+                        clicked => { RunnerState.modal_kind = 0; }
+                    }
+                    FButton {
+                        primary: true;
+                        text: "Apply";
+                        clicked => { RunnerState.save_cpu_modal(); }
                     }
                 }
             }
