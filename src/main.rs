@@ -144,7 +144,7 @@ const MEDIA_FILTER_EXTS: &[&str] = &[
     "flac", "wav", "m4a", "ogg", "opus", "aac",
 ];
 
-type PendingProbeSlot = Arc<Mutex<Option<(u64, String, Result<ProbeResult, FFprobeError>)>>>;
+type PendingProbeSlot = Arc<Mutex<VecDeque<(u64, String, Result<ProbeResult, FFprobeError>)>>>;
 
 struct AppController {
     persistence: PersistenceManager,
@@ -212,7 +212,7 @@ impl AppController {
             last_probed_input: String::new(),
             probe_seq: 0,
             active_cancel: None,
-            pending_probe: Arc::new(Mutex::new(None)),
+            pending_probe: Arc::new(Mutex::new(VecDeque::new())),
             batch_files: Vec::new(),
             active_batch_idx: 0,
             probe_cache: HashMap::new(),
@@ -260,6 +260,11 @@ impl AppController {
         self.settings.window_x = self.last_normal_x.filter(|&v| v > -16000 && v < 32000);
         self.settings.window_y = self.last_normal_y.filter(|&v| v > -16000 && v < 32000);
         self.settings.window_maximized = self.window_maximized;
+    }
+
+    fn save_settings_synced(&mut self) {
+        self.sync_window_settings();
+        let _ = self.persistence.save_settings(&self.settings);
     }
 
     fn source_dimensions(&self) -> (i32, i32) {
@@ -1496,7 +1501,9 @@ fn start_probe(ctrl_rc: &Rc<RefCell<AppController>>, ui: &MainWindow, file_path:
             Some(&cancel_flag),
         );
         if let Ok(mut guard) = pending_slot.lock() {
-            *guard = Some((seq, target_path, res));
+            if !matches!(res, Err(FFprobeError::Cancelled)) {
+                guard.push_back((seq, target_path, res));
+            }
         }
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
@@ -1581,7 +1588,7 @@ fn set_input_files(
         }
         recents.truncate(10);
         c.settings.recent_files = recents.clone();
-        let _ = c.persistence.save_settings(&c.settings);
+        c.save_settings_synced();
 
         let st = ui.global::<AppState>();
         st.set_recent_files(to_model(recents));
@@ -1877,37 +1884,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ctrl_rc = ctrl.clone();
         st.on_probe_ready(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            {
+            loop {
+                let item = {
+                    let c = ctrl_rc.borrow();
+                    c.pending_probe.lock().ok().and_then(|mut g| g.pop_front())
+                };
+                let Some((seq, path, res)) = item else {
+                    break;
+                };
                 let mut c = ctrl_rc.borrow_mut();
-                let item = c.pending_probe.lock().ok().and_then(|mut g| g.take());
-                if let Some((seq, path, res)) = item {
-                    let is_current_seq = seq == c.probe_seq;
-                    if is_current_seq {
-                        c.probing_path = None;
-                    }
-                    let is_active = c.active_file() == Some(path.as_str());
-                    match res {
-                        Ok(probe) => {
-                            c.probe_errors.remove(&path);
-                            c.probe_cache.insert(path.clone(), probe.clone());
-                            if is_active {
-                                c.show_probe_result(&ui, probe);
-                            } else {
-                                c.rebuild_command(&ui);
-                            }
-                        }
-                        Err(FFprobeError::Cancelled) => {}
-                        Err(FFprobeError::Message(msg)) => {
-                            c.probe_errors.insert(path.clone(), msg.clone());
-                            if is_active {
-                                c.show_probe_error(&ui, msg);
-                            } else {
-                                c.rebuild_command(&ui);
-                            }
-                        }
-                    }
-                    c.sync_batch_ui(&ui);
+                if seq == c.probe_seq {
+                    c.probing_path = None;
                 }
+                let is_active = c.active_file() == Some(path.as_str());
+                match res {
+                    Ok(probe) => {
+                        c.probe_errors.remove(&path);
+                        c.probe_cache.insert(path.clone(), probe.clone());
+                        if is_active {
+                            c.show_probe_result(&ui, probe);
+                        } else {
+                            c.rebuild_command(&ui);
+                        }
+                    }
+                    Err(FFprobeError::Cancelled) => {}
+                    Err(FFprobeError::Message(msg)) => {
+                        c.probe_errors.insert(path.clone(), msg.clone());
+                        if is_active {
+                            c.show_probe_error(&ui, msg);
+                        } else {
+                            c.rebuild_command(&ui);
+                        }
+                    }
+                }
+                c.sync_batch_ui(&ui);
             }
             pump_probe_queue(&ctrl_rc, &ui);
         });
@@ -2138,7 +2148,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut c = ctrl_rc.borrow_mut();
             let trimmed = text.trim().to_string();
             if trimmed.is_empty() {
+                if let Some(cancel) = c.active_cancel.take() {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                c.probing_path = None;
+                c.probe_queue.clear();
                 c.batch_files.clear();
+                c.active_batch_idx = 0;
+                c.last_probed_input.clear();
+                c.show_clear_probe(&ui);
             } else if !c.is_batch() {
                 c.batch_files = vec![trimmed];
                 c.active_batch_idx = 0;
@@ -2282,7 +2300,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.global::<AppState>()
                 .set_can_delete_profile(!prof.builtin);
             c.settings.last_profile_name = prof.name;
-            let _ = c.persistence.save_settings(&c.settings);
+            c.save_settings_synced();
             c.load_encoding_config(&ui, &prof.config, true);
             c.rebuild_command(&ui);
         });
@@ -2334,7 +2352,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Ok(updated) = c.persistence.upsert_custom_profile(&name, &desc, &cfg) {
                 c.profiles = updated;
                 c.settings.last_profile_name = name.clone();
-                let _ = c.persistence.save_settings(&c.settings);
+                c.save_settings_synced();
                 c.populate_profile_combo(&ui, Some(&name));
             }
             st_g.set_modal_kind(0);
@@ -2372,7 +2390,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let fallback = c.profiles[0].name.clone();
                     let fallback_cfg = c.profiles[0].config.clone();
                     c.settings.last_profile_name = fallback.clone();
-                    let _ = c.persistence.save_settings(&c.settings);
+                    c.save_settings_synced();
                     c.populate_profile_combo(&ui, Some(&fallback));
                     c.load_encoding_config(&ui, &fallback_cfg, true);
                     c.rebuild_command(&ui);
@@ -2390,7 +2408,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut c = ctrl_rc.borrow_mut();
             let def_prof = get_builtin_profiles().into_iter().next().unwrap();
             c.settings.last_profile_name = def_prof.name.clone();
-            let _ = c.persistence.save_settings(&c.settings);
+            c.save_settings_synced();
             c.populate_profile_combo(&ui, Some(&def_prof.name));
             c.load_encoding_config(&ui, &def_prof.config, true);
             c.rebuild_command(&ui);
@@ -2462,7 +2480,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 "dark".to_string()
             };
-            let _ = c.persistence.save_settings(&c.settings);
+            c.save_settings_synced();
             ui.global::<Theme>().set_dark(c.settings.theme == "dark");
         });
     }
@@ -2554,7 +2572,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 suf
             };
-            let _ = c.persistence.save_settings(&c.settings);
+            c.save_settings_synced();
 
             c.apply_settings_to_ui(&ui);
             c.suggest_output_path(&ui, false);
@@ -2788,7 +2806,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = ui_weak.upgrade() else { return };
             let mut c = ctrl_rc.borrow_mut();
             c.settings.shell_style = key_at(SHELL_KEYS, idx).to_string();
-            let _ = c.persistence.save_settings(&c.settings);
+            c.save_settings_synced();
             c.rebuild_command(&ui);
         });
     }
@@ -2800,7 +2818,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = ui_weak.upgrade() else { return };
             let mut c = ctrl_rc.borrow_mut();
             c.settings.multiline_command = checked;
-            let _ = c.persistence.save_settings(&c.settings);
+            c.save_settings_synced();
             c.rebuild_command(&ui);
         });
     }
@@ -2812,7 +2830,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = ui_weak.upgrade() else { return };
             let mut c = ctrl_rc.borrow_mut();
             c.settings.break_command = checked;
-            let _ = c.persistence.save_settings(&c.settings);
+            c.save_settings_synced();
             c.rebuild_command(&ui);
         });
     }

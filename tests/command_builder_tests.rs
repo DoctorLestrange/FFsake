@@ -436,4 +436,31 @@ fn test_batch_command_construction_and_shells() {
         .messages
         .iter()
         .any(|m| m.level == MessageLevel::Error && m.message.contains("[landscape.mp4]")));
+
+    // 5. Global error (bad start time) deduplicates cleanly without repeating per filename
+    let mut bad_trim_cfg = cfg.clone();
+    bad_trim_cfg.trim_mux.trim_enabled = true;
+    bad_trim_cfg.trim_mux.start_time = "invalid".into();
+    let bad_trim = validate_and_build_batch(
+        &bad_trim_cfg,
+        &BatchBuildOptions {
+            inputs: &inputs,
+            probes: &probes,
+            output_dir: r"D:\Exports",
+            suffix: "_encoded",
+        },
+        "ffmpeg",
+        ShellStyle::PowerShell,
+        true,
+        false,
+    );
+    assert!(bad_trim.has_errors());
+    assert_eq!(
+        bad_trim
+            .messages
+            .iter()
+            .filter(|m| m.level == MessageLevel::Error)
+            .count(),
+        1
+    );
 }

@@ -43,7 +43,16 @@ pub fn resolve_binary(configured_path: &str, fallback_name: &str) -> Option<Path
         || candidate.contains('/')
     {
         let p = PathBuf::from(candidate);
-        return if p.is_file() { Some(p) } else { None };
+        if p.is_file() {
+            return Some(p);
+        }
+        if cfg!(windows) && p.extension().is_none() {
+            let with_exe = p.with_extension("exe");
+            if with_exe.is_file() {
+                return Some(with_exe);
+            }
+        }
+        return None;
     }
 
     if let Ok(found) = which::which(candidate) {

@@ -360,6 +360,15 @@ export component FSpin inherits Rectangle {
                             root.commit_draft();
                         }
                     }
+                    edited => {
+                        if self.text != "" && self.text != "-" {
+                            let parsed = Math.round(self.text.to-float());
+                            if parsed >= root.minimum && parsed <= root.maximum && parsed != root.value {
+                                root.value = parsed;
+                                root.value-changed(parsed);
+                            }
+                        }
+                    }
                     accepted => {
                         root.commit_draft();
                     }

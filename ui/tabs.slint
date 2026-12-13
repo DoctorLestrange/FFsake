@@ -184,6 +184,7 @@ export component VideoTabView inherits ScrollView {
                         FCheck {
                             enabled: enc_on;
                             text: "Lock Aspect Ratio";
+                            wrap_label: false;
                             checked <=> AppState.scale_lock_ar;
                             toggled(c) => { AppState.scale_lock_ar_toggled(c); }
                         }
@@ -472,11 +473,13 @@ export component FiltersTabView inherits ScrollView {
                     spacing: 16px;
                     FCheck {
                         text: "Horizontal Flip";
+                        wrap_label: false;
                         checked <=> AppState.hflip;
                         toggled(_) => { AppState.config_changed(); }
                     }
                     FCheck {
                         text: "Vertical Flip";
+                        wrap_label: false;
                         checked <=> AppState.vflip;
                         toggled(_) => { AppState.config_changed(); }
                     }

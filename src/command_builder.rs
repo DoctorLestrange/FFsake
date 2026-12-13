@@ -2188,6 +2188,11 @@ pub fn validate_and_build_batch(
     }
 
     let container_spec = find_container_spec(&config.container);
+    let input_keys: HashSet<String> = batch
+        .inputs
+        .iter()
+        .map(|p| normalized_path_key(p.trim()))
+        .collect();
     let mut used_outputs: HashSet<String> = HashSet::new();
     let mut commands = Vec::new();
     let mut formatted_items = Vec::new();
@@ -2207,7 +2212,9 @@ pub fn validate_and_build_batch(
             container_spec.ext,
         );
         let mut out_key = normalized_path_key(&candidate_out);
-        if used_outputs.contains(&out_key) {
+        if used_outputs.contains(&out_key)
+            || (input_keys.contains(&out_key) && !same_filesystem_path(trimmed_in, &candidate_out))
+        {
             auto_disambiguated = true;
             let mut n = 2usize;
             loop {
@@ -2219,7 +2226,7 @@ pub fn validate_and_build_batch(
                     container_spec.ext,
                 );
                 let alt_key = normalized_path_key(&alt);
-                if !used_outputs.contains(&alt_key) && !same_filesystem_path(trimmed_in, &alt) {
+                if !used_outputs.contains(&alt_key) && !input_keys.contains(&alt_key) {
                     candidate_out = alt;
                     out_key = alt_key;
                     break;
@@ -2250,7 +2257,7 @@ pub fn validate_and_build_batch(
             .and_then(|n| n.to_str())
             .unwrap_or(trimmed_in);
         for mut msg in item_res.messages {
-            if msg.level == MessageLevel::Error {
+            if msg.level == MessageLevel::Error && msg.message.contains("Output path") {
                 msg.message = format!("[{fname}] {}", msg.message);
             }
             if seen_msgs.insert(msg.clone()) {
