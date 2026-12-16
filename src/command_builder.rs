@@ -731,11 +731,9 @@ pub fn quote_arg(arg: &str, shell: ShellStyle) -> String {
     }
 }
 
-fn is_negative_number_token(s: &str) -> bool {
-    let Some(rest) = s.strip_prefix('-') else {
-        return false;
-    };
-    !rest.is_empty() && rest.parse::<f64>().is_ok()
+fn is_negative_value_token(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() >= 2 && bytes[0] == b'-' && bytes[1].is_ascii_digit()
 }
 
 pub fn format_command(tokens: &[String], shell: ShellStyle, multiline: bool) -> String {
@@ -766,7 +764,7 @@ pub fn format_command(tokens: &[String], shell: ShellStyle, multiline: bool) -> 
         let tok = &tokens[i];
         let has_next = i + 1 < quoted.len();
         let next_is_value = has_next
-            && (!tokens[i + 1].starts_with('-') || is_negative_number_token(&tokens[i + 1]));
+            && (!tokens[i + 1].starts_with('-') || is_negative_value_token(&tokens[i + 1]));
         if tok.starts_with('-') && next_is_value && i + 1 < quoted.len() - 1 {
             lines.push(format!("  {} {}{cont}", quoted[i], quoted[i + 1]));
             i += 2;
@@ -1104,19 +1102,24 @@ pub fn build_video_filtergraph(
         let ch = f.crop_h.trim();
         let cx = f.crop_x.trim();
         let cy = f.crop_y.trim();
-        if !cw.is_empty() && !ch.is_empty() {
-            if !cx.is_empty() || !cy.is_empty() {
-                let x_val = if cx.is_empty() { "0" } else { cx };
-                let y_val = if cy.is_empty() { "0" } else { cy };
-                filters.push(format!("crop={cw}:{ch}:{x_val}:{y_val}"));
-            } else {
-                filters.push(format!("crop={cw}:{ch}"));
-            }
-        } else {
+        let bad_size =
+            |s: &str| s.contains(char::is_whitespace) || s.parse::<i32>().is_ok_and(|n| n <= 0);
+        if cw.is_empty() || ch.is_empty() {
             messages.push(ValidationMessage::new(
                 MessageLevel::Warning,
                 "Crop is enabled but width/height are empty; crop skipped.",
             ));
+        } else if bad_size(cw) || bad_size(ch) {
+            messages.push(ValidationMessage::new(
+                MessageLevel::Warning,
+                "Crop width and height must be positive numbers or valid expressions without spaces; crop skipped.",
+            ));
+        } else if !cx.is_empty() || !cy.is_empty() {
+            let x_val = if cx.is_empty() { "0" } else { cx };
+            let y_val = if cy.is_empty() { "0" } else { cy };
+            filters.push(format!("crop={cw}:{ch}:{x_val}:{y_val}"));
+        } else {
+            filters.push(format!("crop={cw}:{ch}"));
         }
     }
 

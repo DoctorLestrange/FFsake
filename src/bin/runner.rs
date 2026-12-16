@@ -788,7 +788,12 @@ fn sync_runner_ui(ui: &RunnerWindow, ctrl_rc: &Rc<RefCell<RunnerController>>) {
                 .as_deref()
                 .map(|p| {
                     let path = Path::new(p);
-                    path.exists() || path.parent().is_some_and(Path::exists)
+                    path.exists()
+                        || path
+                            .parent()
+                            .filter(|d| !d.as_os_str().is_empty())
+                            .unwrap_or_else(|| Path::new("."))
+                            .exists()
                 })
                 .unwrap_or(false);
 
@@ -902,6 +907,9 @@ fn bring_window_to_front(window: &slint::Window) {
 
 fn ensure_window_on_screen(window: &slint::Window, wx: i32, wy: i32) {
     window.with_winit_window(|w| {
+        if w.is_maximized() {
+            return;
+        }
         let size = w.outer_size();
         let phys_w = size.width.max(400) as i32;
         let phys_h = size.height.max(300) as i32;
@@ -1769,22 +1777,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let mut c = ctrl_rc.borrow_mut();
                             if !c.monitor_bounds_checked {
                                 c.monitor_bounds_checked = true;
-                                if let (Some(wx), Some(wy)) =
-                                    (c.settings.window_x, c.settings.window_y)
-                                {
-                                    let ui_w = ui.as_weak();
-                                    let _ = slint::invoke_from_event_loop(move || {
-                                        if let Some(u) = ui_w.upgrade() {
-                                            ensure_window_on_screen(u.window(), wx, wy);
-                                        }
-                                    });
-                                }
                                 if c.pending_initial_maximize && !window.is_maximized() {
                                     c.initial_max_deadline =
                                         Some(Instant::now() + Duration::from_secs(2));
                                     window.set_maximized(true);
                                 } else {
                                     c.pending_initial_maximize = false;
+                                    if let (Some(wx), Some(wy)) =
+                                        (c.settings.window_x, c.settings.window_y)
+                                    {
+                                        let ui_w = ui.as_weak();
+                                        let _ = slint::invoke_from_event_loop(move || {
+                                            if let Some(u) = ui_w.upgrade() {
+                                                ensure_window_on_screen(u.window(), wx, wy);
+                                            }
+                                        });
+                                    }
                                 }
                             } else if c.pending_initial_maximize {
                                 if window.is_maximized() {
@@ -1856,6 +1864,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             c.poll_timer.stop();
             c.copy_timer.stop();
             c.ipc_timer.stop();
+            let maximized = ui.window().is_maximized();
+            let minimized = ui.window().is_minimized();
+            c.window_maximized = maximized;
+            if !maximized && !minimized {
+                let sz = ui.window().size();
+                let sf = ui.window().scale_factor().max(1.0);
+                let lw = (sz.width as f32 / sf).round() as i32;
+                let lh = (sz.height as f32 / sf).round() as i32;
+                if lw >= 760 && lh >= 540 {
+                    c.last_normal_width = lw;
+                    c.last_normal_height = lh;
+                }
+                let pos = ui.window().position();
+                if pos.x > -16000 && pos.y > -16000 && pos.x < 32000 && pos.y < 32000 {
+                    c.last_normal_x = Some(pos.x);
+                    c.last_normal_y = Some(pos.y);
+                }
+            }
             c.save_settings_synced();
             CloseRequestResponse::HideWindow
         });
@@ -2181,7 +2207,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let dir = if path.is_dir() {
                     path.to_path_buf()
                 } else {
-                    path.parent().unwrap_or(Path::new(".")).to_path_buf()
+                    path.parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or(Path::new("."))
+                        .to_path_buf()
                 };
                 if dir.exists() {
                     #[cfg(windows)]
@@ -2321,6 +2350,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 c.poll_timer.stop();
                 c.copy_timer.stop();
                 c.ipc_timer.stop();
+                let maximized = ui.window().is_maximized();
+                let minimized = ui.window().is_minimized();
+                c.window_maximized = maximized;
+                if !maximized && !minimized {
+                    let sz = ui.window().size();
+                    let sf = ui.window().scale_factor().max(1.0);
+                    let lw = (sz.width as f32 / sf).round() as i32;
+                    let lh = (sz.height as f32 / sf).round() as i32;
+                    if lw >= 760 && lh >= 540 {
+                        c.last_normal_width = lw;
+                        c.last_normal_height = lh;
+                    }
+                    let pos = ui.window().position();
+                    if pos.x > -16000 && pos.y > -16000 && pos.x < 32000 && pos.y < 32000 {
+                        c.last_normal_x = Some(pos.x);
+                        c.last_normal_y = Some(pos.y);
+                    }
+                }
                 c.save_settings_synced();
                 let pid = c.engine.lock().unwrap().active_pid;
                 (pid, c.engine.clone())
@@ -2330,7 +2377,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(pid) = pid_opt {
                 os_proc::terminate_pid(pid);
             }
-            for _ in 0..10 {
+            for _ in 0..25 {
                 if !engine.lock().unwrap().is_running {
                     break;
                 }

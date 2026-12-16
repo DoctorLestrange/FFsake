@@ -1240,6 +1240,7 @@ impl AppController {
             .position(|c| c.key == config.container)
             .unwrap_or(0);
         st.set_container_idx(c_idx as i32);
+        st.set_batch_output_ext(find_container_spec(&config.container).ext.into());
         self.suggest_output_path(ui, true);
 
         // Video
@@ -2107,6 +2108,9 @@ fn pick_input_file(ctrl_rc: &Rc<RefCell<AppController>>, ui: &MainWindow, path: 
 
 fn ensure_window_on_screen(window: &slint::Window, wx: i32, wy: i32) {
     window.with_winit_window(|w| {
+        if w.is_maximized() {
+            return;
+        }
         let sz = w.outer_size();
         let phys_w = (sz.width as i32).max(400);
         let phys_h = (sz.height as i32).max(300);
@@ -2234,22 +2238,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let mut c = ctrl_rc.borrow_mut();
                             if !c.monitor_bounds_checked {
                                 c.monitor_bounds_checked = true;
-                                if let (Some(wx), Some(wy)) =
-                                    (c.settings.window_x, c.settings.window_y)
-                                {
-                                    let ui_w = ui.as_weak();
-                                    let _ = slint::invoke_from_event_loop(move || {
-                                        if let Some(u) = ui_w.upgrade() {
-                                            ensure_window_on_screen(u.window(), wx, wy);
-                                        }
-                                    });
-                                }
                                 if c.pending_initial_maximize && !window.is_maximized() {
                                     c.initial_max_deadline =
                                         Some(std::time::Instant::now() + Duration::from_secs(2));
                                     window.set_maximized(true);
                                 } else {
                                     c.pending_initial_maximize = false;
+                                    if let (Some(wx), Some(wy)) =
+                                        (c.settings.window_x, c.settings.window_y)
+                                    {
+                                        let ui_w = ui.as_weak();
+                                        let _ = slint::invoke_from_event_loop(move || {
+                                            if let Some(u) = ui_w.upgrade() {
+                                                ensure_window_on_screen(u.window(), wx, wy);
+                                            }
+                                        });
+                                    }
                                 }
                             } else if c.pending_initial_maximize {
                                 if window.is_maximized() {
@@ -2750,8 +2754,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let ui_weak = ui.as_weak();
         let ctrl_rc = ctrl.clone();
-        st.on_container_changed(move |_| {
+        st.on_container_changed(move |idx| {
             let Some(ui) = ui_weak.upgrade() else { return };
+            let ext = CONTAINER_SPECS
+                .get(idx.max(0) as usize)
+                .map(|c| c.ext)
+                .unwrap_or(".mp4");
+            ui.global::<AppState>().set_batch_output_ext(ext.into());
             let mut c = ctrl_rc.borrow_mut();
             c.suggest_output_path(&ui, true);
             c.rebuild_command(&ui);

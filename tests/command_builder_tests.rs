@@ -778,3 +778,56 @@ fn test_encoder_library_tuning_flags() {
     assert!(args_amf_hevc.windows(2).any(|w| w == ["-vbaq", "1"]));
     assert!(!args_amf_hevc.iter().any(|a| a == "-bf"));
 }
+
+#[test]
+fn test_crop_validation_and_negative_composite_pairing() {
+    let cfg_bad_crop = EncodingConfig {
+        input_path: "in.mp4".into(),
+        output_path: "out.mp4".into(),
+        container: "mp4".into(),
+        filters: FilterConfig {
+            crop_enabled: true,
+            crop_w: "0".into(),
+            crop_h: "1080".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let bad = validate_and_build(
+        &cfg_bad_crop,
+        None,
+        "ffmpeg",
+        ShellStyle::Bash,
+        false,
+        false,
+    );
+    assert!(bad
+        .messages
+        .iter()
+        .any(|m| m.level == MessageLevel::Warning && m.message.contains("positive numbers")));
+    assert!(!bad.formatted_command.contains("crop=0:1080"));
+
+    // Valid FFmpeg expression crop (`iw/2`) passes cleanly & `-deblock -1:0` stays paired on one line
+    let cfg_ok = EncodingConfig {
+        input_path: "in.mp4".into(),
+        output_path: "out.mp4".into(),
+        container: "mp4".into(),
+        video: VideoConfig {
+            codec: "libx264".into(),
+            deblock_mode: "custom".into(),
+            deblock_alpha: -1,
+            deblock_beta: 0,
+            ..Default::default()
+        },
+        filters: FilterConfig {
+            crop_enabled: true,
+            crop_w: "iw/2".into(),
+            crop_h: "ih".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let ok = validate_and_build(&cfg_ok, None, "ffmpeg", ShellStyle::Bash, false, true);
+    assert!(ok.formatted_command.contains("crop=iw/2:ih"));
+    assert!(ok.formatted_command.contains("  -deblock -1:0 "));
+}

@@ -137,6 +137,24 @@ fn test_parse_single_line_semicolon_batch_and_errors() {
         err.contains("only executes ffmpeg"),
         "unexpected err: {err}"
     );
+
+    // libx265 2-pass using -x265-params pass=1:stats=ffmpeg2pass.log pairs cleanly & triggers isolation
+    let x265_script = if cfg!(windows) {
+        "ffmpeg -y -i \"C:\\Media\\clip.mp4\" -c:v libx265 -b:v 3000k -x265-params pass=1:stats=ffmpeg2pass.log -an -sn -f null NUL && \
+         ffmpeg -y -i \"C:\\media\\clip.mp4\" -c:v libx265 -b:v 3000k -x265-params pass=2:stats=ffmpeg2pass.log \"C:\\Media\\out.mkv\""
+    } else {
+        "ffmpeg -y -i /tmp/clip.mp4 -c:v libx265 -b:v 3000k -x265-params pass=1:stats=ffmpeg2pass.log -an -sn -f null /dev/null && \
+         ffmpeg -y -i /tmp/clip.mp4 -c:v libx265 -b:v 3000k -x265-params pass=2:stats=ffmpeg2pass.log /tmp/out.mkv"
+    };
+    let x265_jobs = parse_commands(x265_script).expect("parse x265 2-pass");
+    assert_eq!(x265_jobs.len(), 1);
+    assert!(x265_jobs[0].is_two_pass());
+    assert!(x265_jobs[0].passes[0].has_relative_passlogfile());
+    assert!(x265_jobs[0].passes[0].has_only_absolute_paths());
+    assert_eq!(
+        x265_jobs[0].passes[0].passlogfile.as_deref(),
+        Some("ffmpeg2pass.log")
+    );
 }
 
 #[test]

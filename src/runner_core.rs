@@ -39,9 +39,12 @@ impl PassInvocation {
     }
 
     pub fn has_relative_passlogfile(&self) -> bool {
-        self.passlogfile
-            .as_deref()
-            .is_some_and(|p| !p.trim().is_empty() && !Path::new(p.trim()).is_absolute())
+        if let Some(p) = self.passlogfile.as_deref() {
+            let trimmed = p.trim();
+            !trimmed.is_empty() && !Path::new(trimmed).is_absolute()
+        } else {
+            self.pass_num.is_some()
+        }
     }
 }
 
@@ -531,7 +534,7 @@ fn extract_pass_num(args: &[String]) -> Option<u8> {
             if let Ok(p) = val.trim().parse::<u8>() {
                 return Some(p);
             }
-        } else if flag == "-x265-params" || flag == "-svtav1-params" {
+        } else if matches!(flag, "-x265-params" | "-x264-params" | "-svtav1-params") {
             for part in val.split(':') {
                 if let Some(p_str) = part.strip_prefix("pass=") {
                     if let Ok(p) = p_str.trim().parse::<u8>() {
@@ -597,6 +600,18 @@ fn parse_invocation(raw_tokens: Vec<String>) -> Result<PassInvocation, String> {
                 passlogfile = Some(args[i + 1].clone());
                 i += 1;
             }
+            "-x265-params" | "-x264-params" if i + 1 < args.len() && passlogfile.is_none() => {
+                for part in args[i + 1].split(':') {
+                    if let Some(stats) = part.trim().strip_prefix("stats=") {
+                        let s = stats.trim();
+                        if !s.is_empty() {
+                            passlogfile = Some(s.to_string());
+                            break;
+                        }
+                    }
+                }
+                i += 1;
+            }
             _ => {}
         }
         i += 1;
@@ -656,7 +671,19 @@ pub fn parse_commands(raw: &str) -> Result<Vec<EncodeJob>, String> {
 
         if first.pass_num == Some(1) && i + 1 < invocations.len() {
             let second = &invocations[i + 1];
-            let same_input = first.input_paths.first() == second.input_paths.first();
+            let norm = |p: &String| -> String {
+                let s = p.replace('\\', "/");
+                if cfg!(windows) {
+                    s.to_ascii_lowercase()
+                } else {
+                    s
+                }
+            };
+            let same_input = match (first.input_paths.first(), second.input_paths.first()) {
+                (Some(a), Some(b)) => norm(a) == norm(b),
+                (None, None) => true,
+                _ => false,
+            };
             if second.pass_num == Some(2) && same_input {
                 passes.push(second.clone());
                 i += 1;

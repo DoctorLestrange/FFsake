@@ -193,7 +193,7 @@ export component RunnerWindow inherits Window {
                         color: Theme.text_primary;
                     }
                     Text {
-                        text: "Detached FFmpeg Executor · Single-Instance · v0.4.0";
+                        text: "Detached FFmpeg Executor · Single-Instance · v0.4.1";
                         font-size: 10.5px;
                         color: Theme.text_muted;
                     }
@@ -952,7 +952,7 @@ export component RunnerWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                     FButton {
                         text: "Cancel";
-                        clicked => { RunnerState.cancel_cpu_modal(); }
+                        clicked => { RunnerState.modal_kind = 0; }
                     }
                     FButton {
                         primary: true;
@@ -1064,7 +1064,9 @@ export component RunnerWindow inherits Window {
                     ScrollView {
                         width: parent.width;
                         height: parent.height;
+                        content-width: self.visible-width;
                         VerticalLayout {
+                            width: parent.visible-width;
                             padding: 6px;
                             spacing: 6px;
                             for row in RunnerState.cpu_core_rows : HorizontalLayout {

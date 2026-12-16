@@ -2,6 +2,15 @@
 
 All notable changes to **FFsake** will be documented in this file.
 
+## [0.4.1] - 2026-12-16
+
+### Fixed
+- **Runner Settings Cancel & CPU Modal Overflow (`FFsake Runner`)**: Fixed the Runner Settings dialog **Cancel** button calling `cancel_cpu_modal()` (which discarded staged CPU changes instead of simply closing Settings), and constrained the **Specific Cores** grid `ScrollView` content width so multi-row core selections never overflow horizontally.
+- **2-Pass `libx265` / `libx264` Logfile Isolation (`FFsake Runner`)**: Extracted `stats=...` from `-x265-params` / `-x264-params` (and recognized `-x264-params pass=...` plus implicit relative `-pass` logfiles) so 2-pass encodes reliably execute inside an isolated writable temp directory instead of failing in read-only install directories, with case-insensitive path matching on Windows.
+- **Relative Output Paths for Open Output Folder (`FFsake Runner`)**: Filtered empty `Path::parent()` components cleanly so **Open Output Folder** and its enabled state work reliably when output paths are relative filenames (e.g. `output.mp4`).
+- **Window State & Geometry Persistence (`FFsake` & `FFsake Runner`)**: Prevented startup `ensure_window_on_screen` positioning from racing with initial `set_maximized(true)`, sampled `RunnerWindow` maximized/size/position directly on close and force-close before saving settings, and extended force-close wait for clean temp-workdir removal.
+- **Encoder Parameter Bounds & Validation (`FFsake Constructor`)**: Enforced verified FFmpeg limits (`libx265` `ref <= 8` with `0 = Auto`, `aq-strength 0.0–3.0`, `psy-rd 0.0–5.0`, `psy-rdoq 0.0–50.0`; `libaom-av1` `-lag-in-frames 0–48`; `libvpx-vp9` `-lag-in-frames 0–25`), updated batch container extension (`batch_output_ext`) immediately on container/profile changes, kept negative composite values like `-deblock -1:0` paired on one line under **Break Command**, and added crop dimension validation (`<= 0` or whitespace).
+
 ## [0.4.0] - 2026-12-16
 
 ### Added
