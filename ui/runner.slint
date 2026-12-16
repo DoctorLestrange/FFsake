@@ -74,6 +74,7 @@ export global RunnerState {
     in-out property <bool> cpu_supports_custom_mask: true;
     in-out property <bool> cpu_is_macos_quota: false;
     in-out property <string> cpu_summary_text: "All";
+    in-out property <bool> cpu_pending_changes: false;
     in-out property <[[CpuCoreChip]]> cpu_core_rows: [];
     in-out property <string> cpu_modal_summary: "";
 
@@ -108,10 +109,13 @@ export global RunnerState {
     callback cpu_mode_changed(int);
     callback cpu_count_changed(int);
     callback cpu_prefer_physical_toggled(bool);
+    callback apply_cpu_changes();
+    callback revert_cpu_changes();
     callback open_cpu_modal();
     callback toggle_cpu_core(int);
     callback apply_cpu_preset(string);
     callback save_cpu_modal();
+    callback cancel_cpu_modal();
 }
 
 component ProgressBarTrack inherits Rectangle {
@@ -189,7 +193,7 @@ export component RunnerWindow inherits Window {
                         color: Theme.text_primary;
                     }
                     Text {
-                        text: "Detached FFmpeg Executor · Single-Instance · v0.3.1";
+                        text: "Detached FFmpeg Executor · Single-Instance · v0.4.0";
                         font-size: 10.5px;
                         color: Theme.text_muted;
                     }
@@ -476,7 +480,10 @@ export component RunnerWindow inherits Window {
                             ScrollView {
                                 width: parent.width;
                                 height: parent.height;
-                                VerticalLayout {
+                                content-width: self.visible-width;
+                                content-height: max(self.visible-height, q-col.preferred-height);
+                                q-col := VerticalLayout {
+                                    width: parent.visible-width;
                                     padding: 6px;
                                     spacing: 5px;
                                     for job in RunnerState.queue_jobs : Rectangle {
@@ -502,6 +509,7 @@ export component RunnerWindow inherits Window {
 
                                             VerticalLayout {
                                                 horizontal-stretch: 1;
+                                                min-width: 0px;
                                                 alignment: center;
                                                 spacing: 1px;
                                                 Text {
@@ -732,6 +740,25 @@ export component RunnerWindow inherits Window {
                             }
                         }
 
+                        if RunnerState.cpu_pending_changes : VerticalLayout {
+                            alignment: center;
+                            FButton {
+                                compact: true;
+                                primary: true;
+                                text: "Apply";
+                                clicked => { RunnerState.apply_cpu_changes(); }
+                            }
+                        }
+
+                        if RunnerState.cpu_pending_changes : VerticalLayout {
+                            alignment: center;
+                            FButton {
+                                compact: true;
+                                text: "Cancel";
+                                clicked => { RunnerState.revert_cpu_changes(); }
+                            }
+                        }
+
                         Rectangle { horizontal-stretch: 1; }
 
                         VerticalLayout {
@@ -851,7 +878,11 @@ export component RunnerWindow inherits Window {
 
         key-pressed(event) => {
             if event.text == Key.Escape {
-                RunnerState.modal_kind = 0;
+                if RunnerState.modal_kind == 3 {
+                    RunnerState.cancel_cpu_modal();
+                } else {
+                    RunnerState.modal_kind = 0;
+                }
                 return accept;
             }
             reject
@@ -921,7 +952,7 @@ export component RunnerWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                     FButton {
                         text: "Cancel";
-                        clicked => { RunnerState.modal_kind = 0; }
+                        clicked => { RunnerState.cancel_cpu_modal(); }
                     }
                     FButton {
                         primary: true;
@@ -1073,7 +1104,7 @@ export component RunnerWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                     FButton {
                         text: "Cancel";
-                        clicked => { RunnerState.modal_kind = 0; }
+                        clicked => { RunnerState.cancel_cpu_modal(); }
                     }
                     FButton {
                         primary: true;

@@ -265,6 +265,7 @@ export component FSpin inherits Rectangle {
     in property <int> step: 1;
     in property <string> suffix: "";
     in property <string> special-zero-text: "";
+    in property <string> special-min-text: "";
     in property <bool> enabled: true;
     callback value-changed(int);
 
@@ -301,6 +302,11 @@ export component FSpin inherits Rectangle {
             root.value-changed(clamped);
         }
     }
+
+    property <bool> show_special_text: (root.special-min-text != "" && root.value == root.minimum && !input.has-focus)
+        || (root.special-zero-text != "" && root.value == 0 && !input.has-focus);
+    property <string> active_special_text: (root.special-min-text != "" && root.value == root.minimum)
+        ? root.special-min-text : root.special-zero-text;
 
     height: 32px;
     min-width: 112px;
@@ -340,8 +346,8 @@ export component FSpin inherits Rectangle {
             horizontal-stretch: 1;
             clip: true;
 
-            if root.special-zero-text != "" && root.value == 0 && !input.has-focus : Text {
-                text: root.special-zero-text;
+            if root.show_special_text : Text {
+                text: root.active_special_text;
                 color: Theme.text_secondary;
                 font-size: 12px;
                 horizontal-alignment: center;
@@ -359,7 +365,7 @@ export component FSpin inherits Rectangle {
                     text <=> root.draft_text;
                     input-type: number;
                     enabled: root.enabled;
-                    color: (root.special-zero-text != "" && root.value == 0 && !self.has-focus) ? transparent
+                    color: root.show_special_text ? transparent
                         : root.enabled ? Theme.text_primary : Theme.text_muted;
                     font-size: 12.5px;
                     horizontal-alignment: center;
@@ -396,7 +402,7 @@ export component FSpin inherits Rectangle {
                         root.commit_draft();
                     }
                 }
-                if root.suffix != "" && !(root.special-zero-text != "" && root.value == 0 && !input.has-focus) : Text {
+                if root.suffix != "" && !root.show_special_text : Text {
                     text: root.suffix;
                     font-size: 11px;
                     color: Theme.text_muted;

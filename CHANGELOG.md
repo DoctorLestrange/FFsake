@@ -2,6 +2,22 @@
 
 All notable changes to **FFsake** will be documented in this file.
 
+## [0.4.0] - 2026-12-16
+
+### Added
+- **Encoder Library Tuning & Params (`FFsake Constructor`)**: Added codec-aware **Encoder Library Tuning & Params** controls in the **Video** tab (`VideoConfig` persisted across settings and custom profiles):
+  - **libx265**: Sample Adaptive Offset (**SAO** — Auto / Enabled / Limited SAO / Disabled `sao=0`), **Deblocking Filter** (Auto / `no-deblock=1` / comma-separated `deblock=alpha,beta`), **AQ Mode (0–4)** & **AQ Strength (0.0–3.0)**, **Psy-RD (0.0–5.0)** & **Psy-RDOQ (0.0–50.0)**, **B-Frames (0–16)**, **Reference Frames (1–8)**, **RC Lookahead (0–250)**, and custom **`-x265-params`** merged cleanly alongside `lossless=1` and 2-pass `pass`/`stats` without duplicate `-x265-params` flags.
+  - **libx264**: **Deblocking Filter** (`-deblock alpha:beta` or `no-deblock=1`), **AQ Mode (0–3)** & **AQ Strength**, **Psy-RD (`<rd>` or `<rd>:<trellis>`)**, **B-Frames (`-bf`)**, **Reference Frames (`-refs`)**, **RC Lookahead (`-rc-lookahead`)**, and custom **`-x264-params`**.
+  - **libsvtav1**: In-loop **DLF** (`enable-dlf`), **CDEF** (`enable-cdef`), **Loop Restoration** (`enable-restoration`), **AQ Mode (0–2)**, **Lookahead (0–120)**, **Film Grain Synthesis (0–50)**, **Tune**, and custom **`-svtav1-params`** merged into a single `-svtav1-params` option.
+  - **libaom-av1 / libvpx-vp9**: **`-enable-cdef`**, **`-enable-restoration`**, **`-aq-mode`**, **`-lag-in-frames`**, and **`-aom-params`** (`libaom-av1`).
+  - **Hardware Encoders (NVENC / QSV / AMF)**: Spatial/Temporal AQ (`-spatial-aq`, `-temporal-aq`, `-aq-strength 1–15`), `-bf`, and `-rc-lookahead` on NVENC; `-dblk_idc 1`, `-look_ahead_depth`, and `-qsv_params` on Intel QSV; `-vbaq` and `-bf` (`h264_amf`) on AMD AMF.
+  - **FSpin `special-min-text`**: Added clean `Auto` / `Off` labeling on minimum sentinel values (`-1`) so explicit `0` (e.g., `0` B-frames or `0` film grain) remains distinct from encoder default.
+- **Explicit CPU Confirmation Bar (`FFsake Runner`)**: Staging changes to CPU mode, thread count, or **Physical first** now displays **Apply** / **Cancel** confirmation controls (and **Apply** / **Cancel** / `Escape` inside the **Specific Cores** picker modal) before updating active processes or saving settings; unconfirmed drafts revert cleanly if cancelled or when **Start Encode** begins.
+
+### Fixed
+- **Multi-File Queue CPU Affinity Enforcement (`FFsake Runner`)**: Verified `SetProcessAffinityMask` and post-resume `query_process_affinity_cpus` during spawn, added live re-enforcement fallback, and added per-job `[CPU] Job X/Y (PID ...)` verification/logging so custom core masks and thread limits apply consistently to every subsequent file and pass in the queue, not just the first job.
+- **Final Queue Item `Done` Status Sync (`FFsake Runner`)**: Fixed worker finalization not bumping `jobs_revision` unconditionally when clearing `current_job_idx`, switched queue UI syncing to update rows in-place (preserving scroll position), and constrained queue `ScrollView` content width so long filenames elide instead of pushing the `Done` status badge off-screen.
+
 ## [0.3.1] - 2026-12-13
 
 ### Added

@@ -66,6 +66,8 @@ const HWACCEL_KEYS: &[&str] = &[
 ];
 const LOGLEVEL_KEYS: &[&str] = &["info", "warning", "error", "quiet", "verbose", "debug"];
 const SHELL_KEYS: &[&str] = &["powershell", "cmd", "bash"];
+const VLIB_SAO_KEYS: &[&str] = &["", "on", "limited", "off"];
+const VLIB_TOGGLE_KEYS: &[&str] = &["", "on", "off"];
 
 fn to_model(items: impl IntoIterator<Item = impl Into<SharedString>>) -> ModelRc<SharedString> {
     let vec: Vec<SharedString> = items.into_iter().map(Into::into).collect();
@@ -184,6 +186,8 @@ struct AppController {
     video_profile_keys: Vec<String>,
     video_level_keys: Vec<String>,
     video_pixfmt_keys: Vec<String>,
+    vlib_deblock_keys: Vec<String>,
+    vlib_aq_keys: Vec<String>,
     audio_bitrates: Vec<i32>,
 
     scale_driver: String,
@@ -235,6 +239,8 @@ impl AppController {
             video_profile_keys: vec!["".into()],
             video_level_keys: vec!["".into()],
             video_pixfmt_keys: vec!["yuv420p".into()],
+            vlib_deblock_keys: vec!["".into()],
+            vlib_aq_keys: vec!["".into()],
             audio_bitrates: AUDIO_BITRATE_DEFAULTS.to_vec(),
             scale_driver: "height".to_string(),
             last_locked_driver: "height".to_string(),
@@ -569,7 +575,392 @@ impl AppController {
             st.set_video_twopass(false);
         }
 
+        self.refresh_video_library_controls(ui, codec_key, preserve);
         self.update_video_rc_visibility(ui);
+    }
+
+    fn refresh_video_library_controls(&mut self, ui: &MainWindow, codec_key: &str, preserve: bool) {
+        let st = ui.global::<AppState>();
+
+        if !preserve {
+            st.set_vlib_sao_idx(0);
+            st.set_vlib_deblock_idx(0);
+            st.set_vlib_deblock_alpha(0);
+            st.set_vlib_deblock_beta(0);
+            st.set_vlib_cdef_idx(0);
+            st.set_vlib_restoration_idx(0);
+            st.set_vlib_aq_idx(0);
+            st.set_vlib_aq_strength(String::new().into());
+            st.set_vlib_psy_rd(String::new().into());
+            st.set_vlib_psy_rdoq(String::new().into());
+            st.set_vlib_bframes(-1);
+            st.set_vlib_refs(0);
+            st.set_vlib_lookahead(-1);
+            st.set_vlib_film_grain(-1);
+            st.set_vlib_codec_params(String::new().into());
+        }
+
+        let prev_deblock = self
+            .vlib_deblock_keys
+            .get(st.get_vlib_deblock_idx().max(0) as usize)
+            .cloned()
+            .unwrap_or_default();
+        let prev_aq = self
+            .vlib_aq_keys
+            .get(st.get_vlib_aq_idx().max(0) as usize)
+            .cloned()
+            .unwrap_or_default();
+
+        match codec_key {
+            "libx265" => {
+                st.set_vlib_show_section(true);
+                st.set_vlib_show_sao(true);
+                st.set_vlib_show_deblock(true);
+                self.vlib_deblock_keys = vec!["".into(), "off".into(), "custom".into()];
+                st.set_vlib_deblock_labels(to_model([
+                    "Auto (Encoder Default)",
+                    "Disabled (no-deblock=1)",
+                    "Custom Offset (Alpha, Beta)",
+                ]));
+                st.set_vlib_show_av1_filters(false);
+                st.set_vlib_show_aq(true);
+                self.vlib_aq_keys = vec![
+                    "".into(),
+                    "0".into(),
+                    "1".into(),
+                    "2".into(),
+                    "3".into(),
+                    "4".into(),
+                ];
+                st.set_vlib_aq_labels(to_model([
+                    "Auto (Encoder Default)",
+                    "0 — Disabled",
+                    "1 — Uniform Variance",
+                    "2 — Auto-Variance (Default)",
+                    "3 — Auto-Variance + Dark Bias",
+                    "4 — Auto-Variance + Edge Bias",
+                ]));
+                st.set_vlib_show_aq_strength(true);
+                st.set_vlib_aq_strength_placeholder("Auto (e.g. 1.0)".into());
+                st.set_vlib_show_psy(true);
+                st.set_vlib_show_psy_rdoq(true);
+                st.set_vlib_psy_rd_placeholder("Auto (e.g. 2.0)".into());
+                st.set_vlib_show_bframes(true);
+                st.set_vlib_bframes_max(16);
+                st.set_vlib_show_refs(true);
+                st.set_vlib_refs_max(8);
+                st.set_vlib_show_lookahead(true);
+                st.set_vlib_lookahead_max(250);
+                st.set_vlib_show_grain(false);
+                st.set_vlib_show_params(true);
+                st.set_vlib_params_label("-x265-params:".into());
+                st.set_vlib_params_placeholder(
+                    "key=value:key=value (e.g. strong-intra-smoothing=0:cutree=1)".into(),
+                );
+                st.set_vlib_hint_text(
+                    "x265 combines SAO, deblock (comma-separated inside -x265-params), AQ, psy, B-frames, refs, lookahead, and custom pairs cleanly.".into(),
+                );
+            }
+            "libx264" => {
+                st.set_vlib_show_section(true);
+                st.set_vlib_show_sao(false);
+                st.set_vlib_show_deblock(true);
+                self.vlib_deblock_keys = vec!["".into(), "off".into(), "custom".into()];
+                st.set_vlib_deblock_labels(to_model([
+                    "Auto (Encoder Default)",
+                    "Disabled (no-deblock=1)",
+                    "Custom Offset (Alpha : Beta)",
+                ]));
+                st.set_vlib_show_av1_filters(false);
+                st.set_vlib_show_aq(true);
+                self.vlib_aq_keys = vec!["".into(), "0".into(), "1".into(), "2".into(), "3".into()];
+                st.set_vlib_aq_labels(to_model([
+                    "Auto (Encoder Default)",
+                    "0 — Disabled",
+                    "1 — Variance AQ (Default)",
+                    "2 — Auto-Variance AQ",
+                    "3 — Auto-Variance + Dark Bias",
+                ]));
+                st.set_vlib_show_aq_strength(true);
+                st.set_vlib_aq_strength_placeholder("Auto (e.g. 1.0)".into());
+                st.set_vlib_show_psy(true);
+                st.set_vlib_show_psy_rdoq(false);
+                st.set_vlib_psy_rd_placeholder("Auto (e.g. 1.0:0.15)".into());
+                st.set_vlib_show_bframes(true);
+                st.set_vlib_bframes_max(16);
+                st.set_vlib_show_refs(true);
+                st.set_vlib_refs_max(16);
+                st.set_vlib_show_lookahead(true);
+                st.set_vlib_lookahead_max(250);
+                st.set_vlib_show_grain(false);
+                st.set_vlib_show_params(true);
+                st.set_vlib_params_label("-x264-params:".into());
+                st.set_vlib_params_placeholder(
+                    "key=value:key=value (e.g. mbtree=1:scenecut=40)".into(),
+                );
+                st.set_vlib_hint_text(
+                    "Psy-RD accepts <rd> or <rd>:<trellis> (e.g. 1.0:0.15). Custom offsets emit -deblock alpha:beta.".into(),
+                );
+            }
+            "libsvtav1" => {
+                st.set_vlib_show_section(true);
+                st.set_vlib_show_sao(false);
+                st.set_vlib_show_deblock(true);
+                self.vlib_deblock_keys = vec!["".into(), "on".into(), "off".into()];
+                st.set_vlib_deblock_labels(to_model([
+                    "Auto (Encoder Default)",
+                    "Enabled (enable-dlf=1)",
+                    "Disabled (enable-dlf=0)",
+                ]));
+                st.set_vlib_show_av1_filters(true);
+                st.set_vlib_show_aq(true);
+                self.vlib_aq_keys = vec!["".into(), "0".into(), "1".into(), "2".into()];
+                st.set_vlib_aq_labels(to_model([
+                    "Auto (Encoder Default)",
+                    "0 — Disabled",
+                    "1 — Variance Boost",
+                    "2 — DeltaQ Pred (Default)",
+                ]));
+                st.set_vlib_show_aq_strength(false);
+                st.set_vlib_show_psy(false);
+                st.set_vlib_show_psy_rdoq(false);
+                st.set_vlib_show_bframes(false);
+                st.set_vlib_bframes_max(16);
+                st.set_vlib_show_refs(false);
+                st.set_vlib_show_lookahead(true);
+                st.set_vlib_lookahead_max(120);
+                st.set_vlib_show_grain(true);
+                st.set_vlib_show_params(true);
+                st.set_vlib_params_label("-svtav1-params:".into());
+                st.set_vlib_params_placeholder(
+                    "key=value:key=value (e.g. enable-overlays=1:variance-boost-strength=2)".into(),
+                );
+                st.set_vlib_hint_text(
+                    "SVT-AV1 merges Tune, DLF, CDEF, Loop Restoration, AQ, lookahead (0-120), film grain (0-50), and custom params into -svtav1-params.".into(),
+                );
+            }
+            "libaom-av1" => {
+                st.set_vlib_show_section(true);
+                st.set_vlib_show_sao(false);
+                st.set_vlib_show_deblock(false);
+                self.vlib_deblock_keys = vec!["".into()];
+                st.set_vlib_deblock_labels(to_model(["Auto (Encoder Default)"]));
+                st.set_vlib_show_av1_filters(true);
+                st.set_vlib_show_aq(true);
+                self.vlib_aq_keys = vec!["".into(), "0".into(), "1".into(), "2".into(), "3".into()];
+                st.set_vlib_aq_labels(to_model([
+                    "Auto (Encoder Default)",
+                    "0 — Disabled",
+                    "1 — Variance",
+                    "2 — Complexity",
+                    "3 — Cyclic Refresh",
+                ]));
+                st.set_vlib_show_aq_strength(false);
+                st.set_vlib_show_psy(false);
+                st.set_vlib_show_psy_rdoq(false);
+                st.set_vlib_show_bframes(false);
+                st.set_vlib_bframes_max(16);
+                st.set_vlib_show_refs(false);
+                st.set_vlib_show_lookahead(true);
+                st.set_vlib_lookahead_max(48);
+                st.set_vlib_show_grain(false);
+                st.set_vlib_show_params(true);
+                st.set_vlib_params_label("-aom-params:".into());
+                st.set_vlib_params_placeholder(
+                    "key=value:key=value (e.g. enable-qm=1:qm-min=0)".into(),
+                );
+                st.set_vlib_hint_text(
+                    "libaom-av1 emits -enable-cdef, -enable-restoration, -aq-mode, -lag-in-frames (0-48), and -aom-params.".into(),
+                );
+            }
+            "libvpx-vp9" => {
+                st.set_vlib_show_section(true);
+                st.set_vlib_show_sao(false);
+                st.set_vlib_show_deblock(false);
+                self.vlib_deblock_keys = vec!["".into()];
+                st.set_vlib_deblock_labels(to_model(["Auto (Encoder Default)"]));
+                st.set_vlib_show_av1_filters(false);
+                st.set_vlib_show_aq(true);
+                self.vlib_aq_keys = vec![
+                    "".into(),
+                    "0".into(),
+                    "1".into(),
+                    "2".into(),
+                    "3".into(),
+                    "4".into(),
+                ];
+                st.set_vlib_aq_labels(to_model([
+                    "Auto (Encoder Default)",
+                    "0 — Disabled",
+                    "1 — Variance",
+                    "2 — Complexity",
+                    "3 — Cyclic Refresh",
+                    "4 — Equator360",
+                ]));
+                st.set_vlib_show_aq_strength(false);
+                st.set_vlib_show_psy(false);
+                st.set_vlib_show_psy_rdoq(false);
+                st.set_vlib_show_bframes(false);
+                st.set_vlib_bframes_max(16);
+                st.set_vlib_show_refs(false);
+                st.set_vlib_show_lookahead(true);
+                st.set_vlib_lookahead_max(25);
+                st.set_vlib_show_grain(false);
+                st.set_vlib_show_params(false);
+                st.set_vlib_hint_text(
+                    "VP9 supports -aq-mode (0-4) and -lag-in-frames (0-25).".into(),
+                );
+            }
+            "h264_nvenc" | "hevc_nvenc" | "av1_nvenc" => {
+                st.set_vlib_show_section(true);
+                st.set_vlib_show_sao(false);
+                st.set_vlib_show_deblock(false);
+                self.vlib_deblock_keys = vec!["".into()];
+                st.set_vlib_deblock_labels(to_model(["Auto (Encoder Default)"]));
+                st.set_vlib_show_av1_filters(false);
+                st.set_vlib_show_aq(true);
+                self.vlib_aq_keys = vec![
+                    "".into(),
+                    "spatial".into(),
+                    "temporal".into(),
+                    "both".into(),
+                ];
+                st.set_vlib_aq_labels(to_model([
+                    "Auto (Disabled)",
+                    "Spatial AQ (-spatial-aq 1)",
+                    "Temporal AQ (-temporal-aq 1)",
+                    "Both Spatial + Temporal AQ",
+                ]));
+                st.set_vlib_show_aq_strength(true);
+                st.set_vlib_aq_strength_placeholder("Auto (1-15)".into());
+                st.set_vlib_show_psy(false);
+                st.set_vlib_show_psy_rdoq(false);
+                st.set_vlib_show_bframes(true);
+                st.set_vlib_bframes_max(16);
+                st.set_vlib_show_refs(false);
+                st.set_vlib_show_lookahead(true);
+                st.set_vlib_lookahead_max(250);
+                st.set_vlib_show_grain(false);
+                st.set_vlib_show_params(false);
+                st.set_vlib_hint_text(
+                    "NVENC supports Spatial/Temporal AQ (-aq-strength 1-15 with Spatial AQ), -bf, and -rc-lookahead.".into(),
+                );
+            }
+            "h264_qsv" | "hevc_qsv" => {
+                st.set_vlib_show_section(true);
+                st.set_vlib_show_sao(false);
+                st.set_vlib_show_deblock(true);
+                self.vlib_deblock_keys = vec!["".into(), "off".into()];
+                st.set_vlib_deblock_labels(to_model(["Auto (Enabled)", "Disabled (-dblk_idc 1)"]));
+                st.set_vlib_show_av1_filters(false);
+                st.set_vlib_show_aq(false);
+                self.vlib_aq_keys = vec!["".into()];
+                st.set_vlib_aq_labels(to_model(["Auto"]));
+                st.set_vlib_show_aq_strength(false);
+                st.set_vlib_show_psy(false);
+                st.set_vlib_show_psy_rdoq(false);
+                st.set_vlib_show_bframes(false);
+                st.set_vlib_bframes_max(16);
+                st.set_vlib_show_refs(false);
+                st.set_vlib_show_lookahead(true);
+                st.set_vlib_lookahead_max(100);
+                st.set_vlib_show_grain(false);
+                st.set_vlib_show_params(true);
+                st.set_vlib_params_label("-qsv_params:".into());
+                st.set_vlib_params_placeholder("key=value:key=value".into());
+                st.set_vlib_hint_text(
+                    "Intel QSV supports -dblk_idc 1 (disable deblocking), -look_ahead_depth (0-100), and -qsv_params.".into(),
+                );
+            }
+            "h264_amf" | "hevc_amf" => {
+                st.set_vlib_show_section(true);
+                st.set_vlib_show_sao(false);
+                st.set_vlib_show_deblock(false);
+                self.vlib_deblock_keys = vec!["".into()];
+                st.set_vlib_deblock_labels(to_model(["Auto (Encoder Default)"]));
+                st.set_vlib_show_av1_filters(false);
+                st.set_vlib_show_aq(true);
+                self.vlib_aq_keys = vec!["".into(), "vbaq".into(), "off".into()];
+                st.set_vlib_aq_labels(to_model([
+                    "Auto (Encoder Default)",
+                    "VBAQ Enabled (-vbaq 1)",
+                    "VBAQ Disabled (-vbaq 0)",
+                ]));
+                st.set_vlib_show_aq_strength(false);
+                st.set_vlib_show_psy(false);
+                st.set_vlib_show_psy_rdoq(false);
+                st.set_vlib_show_bframes(codec_key == "h264_amf");
+                st.set_vlib_bframes_max(3);
+                st.set_vlib_show_refs(false);
+                st.set_vlib_show_lookahead(false);
+                st.set_vlib_lookahead_max(250);
+                st.set_vlib_show_grain(false);
+                st.set_vlib_show_params(false);
+                st.set_vlib_hint_text(
+                    if codec_key == "h264_amf" {
+                        "AMD AMF H.264 supports -vbaq and -bf (0-3)."
+                    } else {
+                        "AMD AMF HEVC supports -vbaq (Variance Based Adaptive Quantization)."
+                    }
+                    .into(),
+                );
+            }
+            _ => {
+                st.set_vlib_show_section(false);
+                st.set_vlib_show_sao(false);
+                st.set_vlib_show_deblock(false);
+                self.vlib_deblock_keys = vec!["".into()];
+                st.set_vlib_deblock_labels(to_model(["Auto"]));
+                st.set_vlib_show_av1_filters(false);
+                st.set_vlib_show_aq(false);
+                self.vlib_aq_keys = vec!["".into()];
+                st.set_vlib_aq_labels(to_model(["Auto"]));
+                st.set_vlib_show_aq_strength(false);
+                st.set_vlib_show_psy(false);
+                st.set_vlib_show_psy_rdoq(false);
+                st.set_vlib_show_bframes(false);
+                st.set_vlib_show_refs(false);
+                st.set_vlib_show_lookahead(false);
+                st.set_vlib_show_grain(false);
+                st.set_vlib_show_params(false);
+                st.set_vlib_hint_text(String::new().into());
+            }
+        }
+
+        if preserve {
+            let db_idx = self
+                .vlib_deblock_keys
+                .iter()
+                .position(|k| k == &prev_deblock)
+                .unwrap_or(0);
+            st.set_vlib_deblock_idx(db_idx as i32);
+            let aq_idx = self
+                .vlib_aq_keys
+                .iter()
+                .position(|k| k == &prev_aq)
+                .unwrap_or(0);
+            st.set_vlib_aq_idx(aq_idx as i32);
+        }
+
+        let db_key = self
+            .vlib_deblock_keys
+            .get(st.get_vlib_deblock_idx().max(0) as usize)
+            .map(String::as_str)
+            .unwrap_or("");
+        st.set_vlib_show_deblock_offsets(db_key == "custom");
+
+        let bf_max = st.get_vlib_bframes_max();
+        if st.get_vlib_bframes() > bf_max {
+            st.set_vlib_bframes(bf_max);
+        }
+        let ref_max = st.get_vlib_refs_max();
+        if st.get_vlib_refs() > ref_max {
+            st.set_vlib_refs(ref_max);
+        }
+        let la_max = st.get_vlib_lookahead_max();
+        if st.get_vlib_lookahead() > la_max {
+            st.set_vlib_lookahead(la_max);
+        }
     }
 
     fn update_video_rc_visibility(&self, ui: &MainWindow) {
@@ -902,6 +1293,46 @@ impl AppController {
         st.set_video_gop(v.gop_size.max(0));
         st.set_video_hvc1(v.hevc_hvc1_tag);
 
+        st.set_vlib_sao_idx(find_key_idx(VLIB_SAO_KEYS, &v.sao_mode));
+        let db_idx = self
+            .vlib_deblock_keys
+            .iter()
+            .position(|k| k == &v.deblock_mode)
+            .unwrap_or(0);
+        st.set_vlib_deblock_idx(db_idx as i32);
+        st.set_vlib_show_deblock_offsets(
+            self.vlib_deblock_keys
+                .get(db_idx)
+                .map(String::as_str)
+                .unwrap_or("")
+                == "custom",
+        );
+        st.set_vlib_deblock_alpha(v.deblock_alpha.clamp(-6, 6));
+        st.set_vlib_deblock_beta(v.deblock_beta.clamp(-6, 6));
+        st.set_vlib_cdef_idx(find_key_idx(VLIB_TOGGLE_KEYS, &v.loop_cdef));
+        st.set_vlib_restoration_idx(find_key_idx(VLIB_TOGGLE_KEYS, &v.loop_restoration));
+        let aq_idx = self
+            .vlib_aq_keys
+            .iter()
+            .position(|k| k == &v.aq_mode)
+            .unwrap_or(0);
+        st.set_vlib_aq_idx(aq_idx as i32);
+        st.set_vlib_aq_strength(v.aq_strength.clone().into());
+        st.set_vlib_psy_rd(v.psy_rd.clone().into());
+        st.set_vlib_psy_rdoq(v.psy_rdoq.clone().into());
+        let bf_max = st.get_vlib_bframes_max();
+        st.set_vlib_bframes(v.bframes.clamp(-1, bf_max));
+        let ref_max = st.get_vlib_refs_max();
+        st.set_vlib_refs(if v.ref_frames <= 0 {
+            0
+        } else {
+            v.ref_frames.clamp(1, ref_max)
+        });
+        let la_max = st.get_vlib_lookahead_max();
+        st.set_vlib_lookahead(v.lookahead.clamp(-1, la_max));
+        st.set_vlib_film_grain(v.film_grain.clamp(-1, 50));
+        st.set_vlib_codec_params(v.codec_params.clone().into());
+
         // Scaling (from config.filters)
         let f = &config.filters;
         let (src_w, src_h) = self.source_dimensions();
@@ -1119,6 +1550,33 @@ impl AppController {
             gop_size: st.get_video_gop(),
             hevc_hvc1_tag: st.get_video_hvc1(),
             two_pass: st.get_video_twopass(),
+            sao_mode: key_at(VLIB_SAO_KEYS, st.get_vlib_sao_idx()).to_string(),
+            deblock_mode: self
+                .vlib_deblock_keys
+                .get(st.get_vlib_deblock_idx().max(0) as usize)
+                .cloned()
+                .unwrap_or_default(),
+            deblock_alpha: st.get_vlib_deblock_alpha(),
+            deblock_beta: st.get_vlib_deblock_beta(),
+            aq_mode: self
+                .vlib_aq_keys
+                .get(st.get_vlib_aq_idx().max(0) as usize)
+                .cloned()
+                .unwrap_or_default(),
+            aq_strength: st.get_vlib_aq_strength().trim().to_string(),
+            psy_rd: st.get_vlib_psy_rd().trim().to_string(),
+            psy_rdoq: st.get_vlib_psy_rdoq().trim().to_string(),
+            loop_cdef: key_at(VLIB_TOGGLE_KEYS, st.get_vlib_cdef_idx()).to_string(),
+            loop_restoration: key_at(VLIB_TOGGLE_KEYS, st.get_vlib_restoration_idx()).to_string(),
+            bframes: st.get_vlib_bframes(),
+            ref_frames: if st.get_vlib_refs() <= 0 {
+                -1
+            } else {
+                st.get_vlib_refs()
+            },
+            lookahead: st.get_vlib_lookahead(),
+            film_grain: st.get_vlib_film_grain(),
+            codec_params: st.get_vlib_codec_params().trim().to_string(),
         };
 
         let a_codec = AUDIO_CODEC_SPECS
@@ -2619,6 +3077,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = ui_weak.upgrade() else { return };
             let mut c = ctrl_rc.borrow_mut();
             c.update_video_rc_visibility(&ui);
+            c.rebuild_command(&ui);
+            c.schedule_autosave(ui.as_weak(), ctrl_rc.clone());
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_vlib_deblock_changed(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let st_g = ui.global::<AppState>();
+            let mut c = ctrl_rc.borrow_mut();
+            let key = c
+                .vlib_deblock_keys
+                .get(idx.max(0) as usize)
+                .map(String::as_str)
+                .unwrap_or("");
+            st_g.set_vlib_show_deblock_offsets(key == "custom");
             c.rebuild_command(&ui);
             c.schedule_autosave(ui.as_weak(), ctrl_rc.clone());
         });

@@ -1226,6 +1226,431 @@ pub fn build_audio_filtergraph(config: &EncodingConfig) -> Vec<String> {
     filters
 }
 
+fn merge_colon_params(
+    chunks: &[String],
+    messages: &mut Vec<ValidationMessage>,
+    param_flag: &str,
+) -> Option<String> {
+    let mut keys: Vec<String> = Vec::new();
+    let mut vals: Vec<Option<String>> = Vec::new();
+    let mut prev_was_deblock = false;
+
+    for chunk in chunks {
+        for raw_part in chunk.split(':') {
+            let part = raw_part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            if prev_was_deblock && !part.contains('=') && part.parse::<i32>().is_ok() {
+                messages.push(ValidationMessage::new(
+                    MessageLevel::Warning,
+                    format!(
+                        "Inside {param_flag}, use a comma for deblock offsets (e.g. deblock=-1,-1), not a colon."
+                    ),
+                ));
+                prev_was_deblock = false;
+                continue;
+            }
+
+            let (k, v) = if let Some((left, right)) = part.split_once('=') {
+                (left.trim().to_string(), Some(right.trim().to_string()))
+            } else {
+                (part.to_string(), None)
+            };
+            prev_was_deblock = k.eq_ignore_ascii_case("deblock") && v.is_some();
+
+            if k.is_empty() {
+                continue;
+            }
+            if let Some(idx) = keys.iter().position(|existing| existing == &k) {
+                vals[idx] = v;
+            } else {
+                keys.push(k);
+                vals.push(v);
+            }
+        }
+    }
+
+    if keys.is_empty() {
+        return None;
+    }
+
+    let joined: Vec<String> = keys
+        .into_iter()
+        .zip(vals)
+        .map(|(k, v)| match v {
+            Some(val) => format!("{k}={val}"),
+            None => k,
+        })
+        .collect();
+    Some(joined.join(":"))
+}
+
+fn parse_bounded_non_neg_float(raw: &str, max_val: f64) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(v) = s.parse::<f64>() {
+        if v.is_finite() && (0.0..=max_val).contains(&v) {
+            return Some(s.to_string());
+        }
+    }
+    None
+}
+
+fn parse_non_neg_float(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(v) = s.parse::<f64>() {
+        if v.is_finite() && v >= 0.0 {
+            return Some(s.to_string());
+        }
+    }
+    None
+}
+
+fn parse_psy_rd_pair(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some((a, b)) = s.split_once(':') {
+        let fa = a.trim().parse::<f64>().ok()?;
+        let fb = b.trim().parse::<f64>().ok()?;
+        if fa.is_finite() && fb.is_finite() && fa >= 0.0 && fb >= 0.0 {
+            return Some(format!("{}:{}", a.trim(), b.trim()));
+        }
+        None
+    } else {
+        parse_non_neg_float(s)
+    }
+}
+
+fn append_video_library_args(
+    v: &crate::models::VideoConfig,
+    rc: &str,
+    pass_num: Option<i32>,
+    pass_logfile: &str,
+    args: &mut Vec<String>,
+    messages: &mut Vec<ValidationMessage>,
+) {
+    let custom = v.codec_params.trim();
+
+    match v.codec.as_str() {
+        "libx265" => {
+            let mut x265_parts: Vec<String> = Vec::new();
+            if rc == "lossless" {
+                x265_parts.push("lossless=1".to_string());
+            }
+            match v.sao_mode.as_str() {
+                "on" => x265_parts.push("sao=1".to_string()),
+                "limited" => {
+                    x265_parts.push("sao=1".to_string());
+                    x265_parts.push("limit-sao=1".to_string());
+                }
+                "off" => x265_parts.push("sao=0".to_string()),
+                _ => {}
+            }
+            match v.deblock_mode.as_str() {
+                "off" => x265_parts.push("no-deblock=1".to_string()),
+                "custom" => x265_parts.push(format!(
+                    "deblock={},{}",
+                    v.deblock_alpha.clamp(-6, 6),
+                    v.deblock_beta.clamp(-6, 6)
+                )),
+                _ => {}
+            }
+            if matches!(v.aq_mode.as_str(), "0" | "1" | "2" | "3" | "4") {
+                x265_parts.push(format!("aq-mode={}", v.aq_mode));
+            }
+            if !v.aq_strength.trim().is_empty() {
+                if let Some(val) = parse_bounded_non_neg_float(&v.aq_strength, 3.0) {
+                    x265_parts.push(format!("aq-strength={val}"));
+                } else {
+                    messages.push(ValidationMessage::new(
+                        MessageLevel::Warning,
+                        format!(
+                            "Invalid libx265 AQ Strength '{}'; expected a number between 0.0 and 3.0.",
+                            v.aq_strength.trim()
+                        ),
+                    ));
+                }
+            }
+            if !v.psy_rd.trim().is_empty() {
+                if let Some(val) = parse_bounded_non_neg_float(&v.psy_rd, 5.0) {
+                    x265_parts.push(format!("psy-rd={val}"));
+                } else {
+                    messages.push(ValidationMessage::new(
+                        MessageLevel::Warning,
+                        format!(
+                            "Invalid libx265 Psy-RD '{}'; expected a number between 0.0 and 5.0 (e.g. 2.0).",
+                            v.psy_rd.trim()
+                        ),
+                    ));
+                }
+            }
+            if !v.psy_rdoq.trim().is_empty() {
+                if let Some(val) = parse_bounded_non_neg_float(&v.psy_rdoq, 50.0) {
+                    x265_parts.push(format!("psy-rdoq={val}"));
+                } else {
+                    messages.push(ValidationMessage::new(
+                        MessageLevel::Warning,
+                        format!(
+                            "Invalid libx265 Psy-RDOQ '{}'; expected a number between 0.0 and 50.0 (e.g. 1.0).",
+                            v.psy_rdoq.trim()
+                        ),
+                    ));
+                }
+            }
+            if v.bframes >= 0 {
+                x265_parts.push(format!("bframes={}", v.bframes.clamp(0, 16)));
+            }
+            if v.ref_frames > 0 {
+                if v.ref_frames > 8 {
+                    messages.push(ValidationMessage::new(
+                        MessageLevel::Warning,
+                        "libx265 allows at most 8 reference frames (clamped to ref=8 for HEVC compliance).",
+                    ));
+                }
+                x265_parts.push(format!("ref={}", v.ref_frames.clamp(1, 8)));
+            }
+            if v.lookahead >= 0 {
+                x265_parts.push(format!("rc-lookahead={}", v.lookahead.clamp(0, 250)));
+            }
+            if !custom.is_empty() {
+                x265_parts.push(custom.to_string());
+            }
+            if let Some(p) = pass_num {
+                x265_parts.push(format!("pass={p}"));
+                x265_parts.push(format!("stats={pass_logfile}.log"));
+            }
+            if let Some(merged) = merge_colon_params(&x265_parts, messages, "-x265-params") {
+                args.extend(["-x265-params".to_string(), merged]);
+            }
+        }
+        "libx264" => {
+            let mut x264_parts: Vec<String> = Vec::new();
+            match v.deblock_mode.as_str() {
+                "off" => x264_parts.push("no-deblock=1".to_string()),
+                "custom" => {
+                    args.extend([
+                        "-deblock".to_string(),
+                        format!(
+                            "{}:{}",
+                            v.deblock_alpha.clamp(-6, 6),
+                            v.deblock_beta.clamp(-6, 6)
+                        ),
+                    ]);
+                }
+                _ => {}
+            }
+            if matches!(v.aq_mode.as_str(), "0" | "1" | "2" | "3") {
+                args.extend(["-aq-mode".to_string(), v.aq_mode.clone()]);
+            }
+            if !v.aq_strength.trim().is_empty() {
+                if let Some(val) = parse_non_neg_float(&v.aq_strength) {
+                    args.extend(["-aq-strength".to_string(), val]);
+                } else {
+                    messages.push(ValidationMessage::new(
+                        MessageLevel::Warning,
+                        format!(
+                            "Invalid libx264 AQ Strength '{}'; expected a non-negative number (e.g. 1.0).",
+                            v.aq_strength.trim()
+                        ),
+                    ));
+                }
+            }
+            if !v.psy_rd.trim().is_empty() {
+                if let Some(val) = parse_psy_rd_pair(&v.psy_rd) {
+                    args.extend(["-psy-rd".to_string(), val]);
+                } else {
+                    messages.push(ValidationMessage::new(
+                        MessageLevel::Warning,
+                        format!(
+                            "Invalid libx264 Psy-RD '{}'; expected '<rd>' or '<rd>:<trellis>' (e.g. 1.0:0.15).",
+                            v.psy_rd.trim()
+                        ),
+                    ));
+                }
+            }
+            if v.bframes >= 0 {
+                args.extend(["-bf".to_string(), v.bframes.clamp(0, 16).to_string()]);
+            }
+            if v.ref_frames > 0 {
+                args.extend(["-refs".to_string(), v.ref_frames.clamp(1, 16).to_string()]);
+            }
+            if v.lookahead >= 0 {
+                args.extend([
+                    "-rc-lookahead".to_string(),
+                    v.lookahead.clamp(0, 250).to_string(),
+                ]);
+            }
+            if !custom.is_empty() {
+                x264_parts.push(custom.to_string());
+            }
+            if let Some(merged) = merge_colon_params(&x264_parts, messages, "-x264-params") {
+                args.extend(["-x264-params".to_string(), merged]);
+            }
+        }
+        "libsvtav1" => {
+            let mut svt_parts: Vec<String> = Vec::new();
+            if !v.tune.is_empty() {
+                svt_parts.push(format!("tune={}", v.tune));
+            }
+            match v.deblock_mode.as_str() {
+                "on" => svt_parts.push("enable-dlf=1".to_string()),
+                "off" => svt_parts.push("enable-dlf=0".to_string()),
+                _ => {}
+            }
+            match v.loop_cdef.as_str() {
+                "on" => svt_parts.push("enable-cdef=1".to_string()),
+                "off" => svt_parts.push("enable-cdef=0".to_string()),
+                _ => {}
+            }
+            match v.loop_restoration.as_str() {
+                "on" => svt_parts.push("enable-restoration=1".to_string()),
+                "off" => svt_parts.push("enable-restoration=0".to_string()),
+                _ => {}
+            }
+            if matches!(v.aq_mode.as_str(), "0" | "1" | "2") {
+                svt_parts.push(format!("aq-mode={}", v.aq_mode));
+            }
+            if v.lookahead >= 0 {
+                svt_parts.push(format!("lookahead={}", v.lookahead.clamp(0, 120)));
+            }
+            if v.film_grain >= 0 {
+                svt_parts.push(format!("film-grain={}", v.film_grain.clamp(0, 50)));
+            }
+            if !custom.is_empty() {
+                svt_parts.push(custom.to_string());
+            }
+            if let Some(merged) = merge_colon_params(&svt_parts, messages, "-svtav1-params") {
+                args.extend(["-svtav1-params".to_string(), merged]);
+            }
+        }
+        "libaom-av1" => {
+            match v.loop_cdef.as_str() {
+                "on" => args.extend(["-enable-cdef".to_string(), "1".to_string()]),
+                "off" => args.extend(["-enable-cdef".to_string(), "0".to_string()]),
+                _ => {}
+            }
+            match v.loop_restoration.as_str() {
+                "on" => args.extend(["-enable-restoration".to_string(), "1".to_string()]),
+                "off" => args.extend(["-enable-restoration".to_string(), "0".to_string()]),
+                _ => {}
+            }
+            if matches!(v.aq_mode.as_str(), "0" | "1" | "2" | "3") {
+                args.extend(["-aq-mode".to_string(), v.aq_mode.clone()]);
+            }
+            if v.lookahead >= 0 {
+                args.extend([
+                    "-lag-in-frames".to_string(),
+                    v.lookahead.clamp(0, 48).to_string(),
+                ]);
+            }
+            if !custom.is_empty() {
+                if let Some(merged) =
+                    merge_colon_params(&[custom.to_string()], messages, "-aom-params")
+                {
+                    args.extend(["-aom-params".to_string(), merged]);
+                }
+            }
+        }
+        "libvpx-vp9" => {
+            if matches!(v.aq_mode.as_str(), "0" | "1" | "2" | "3" | "4") {
+                args.extend(["-aq-mode".to_string(), v.aq_mode.clone()]);
+            }
+            if v.lookahead >= 0 {
+                args.extend([
+                    "-lag-in-frames".to_string(),
+                    v.lookahead.clamp(0, 25).to_string(),
+                ]);
+            }
+        }
+        "h264_nvenc" | "hevc_nvenc" | "av1_nvenc" => {
+            let spatial_on = matches!(v.aq_mode.as_str(), "spatial" | "both");
+            match v.aq_mode.as_str() {
+                "spatial" => args.extend(["-spatial-aq".to_string(), "1".to_string()]),
+                "temporal" => args.extend(["-temporal-aq".to_string(), "1".to_string()]),
+                "both" => args.extend([
+                    "-spatial-aq".to_string(),
+                    "1".to_string(),
+                    "-temporal-aq".to_string(),
+                    "1".to_string(),
+                ]),
+                _ => {}
+            }
+            if !v.aq_strength.trim().is_empty() {
+                if let Ok(strength) = v.aq_strength.trim().parse::<i32>() {
+                    if (1..=15).contains(&strength) {
+                        args.extend(["-aq-strength".to_string(), strength.to_string()]);
+                        if !spatial_on {
+                            messages.push(ValidationMessage::new(
+                                MessageLevel::Info,
+                                "NVENC -aq-strength only takes effect when Spatial AQ is enabled.",
+                            ));
+                        }
+                    } else {
+                        messages.push(ValidationMessage::new(
+                            MessageLevel::Warning,
+                            "NVENC AQ Strength must be between 1 and 15.",
+                        ));
+                    }
+                } else {
+                    messages.push(ValidationMessage::new(
+                        MessageLevel::Warning,
+                        format!(
+                            "Invalid NVENC AQ Strength '{}'; expected an integer between 1 and 15.",
+                            v.aq_strength.trim()
+                        ),
+                    ));
+                }
+            }
+            if v.bframes >= 0 {
+                args.extend(["-bf".to_string(), v.bframes.clamp(0, 16).to_string()]);
+            }
+            if v.lookahead >= 0 {
+                args.extend([
+                    "-rc-lookahead".to_string(),
+                    v.lookahead.clamp(0, 250).to_string(),
+                ]);
+            }
+        }
+        "h264_qsv" | "hevc_qsv" => {
+            if v.deblock_mode == "off" {
+                args.extend(["-dblk_idc".to_string(), "1".to_string()]);
+            }
+            if v.lookahead >= 0 {
+                args.extend([
+                    "-look_ahead_depth".to_string(),
+                    v.lookahead.clamp(0, 100).to_string(),
+                ]);
+            }
+            if !custom.is_empty() {
+                if let Some(merged) =
+                    merge_colon_params(&[custom.to_string()], messages, "-qsv_params")
+                {
+                    args.extend(["-qsv_params".to_string(), merged]);
+                }
+            }
+        }
+        "h264_amf" | "hevc_amf" => {
+            match v.aq_mode.as_str() {
+                "vbaq" => args.extend(["-vbaq".to_string(), "1".to_string()]),
+                "off" => args.extend(["-vbaq".to_string(), "0".to_string()]),
+                _ => {}
+            }
+            if v.codec == "h264_amf" && v.bframes >= 0 {
+                args.extend(["-bf".to_string(), v.bframes.clamp(0, 3).to_string()]);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn build_video_codec_args(
     config: &EncodingConfig,
     pass_num: Option<i32>,
@@ -1244,9 +1669,8 @@ fn build_video_codec_args(
             } else if rc == "lossless" {
                 if v.codec == "libx264" {
                     args.extend(["-qp".to_string(), "0".to_string()]);
-                } else {
-                    args.extend(["-x265-params".to_string(), "lossless=1".to_string()]);
                 }
+                // libx265 lossless=1 is merged inside append_video_library_args below
             } else {
                 args.extend(["-b:v".to_string(), format!("{}k", v.bitrate_kbps)]);
                 if rc == "cbr" {
@@ -1282,27 +1706,17 @@ fn build_video_codec_args(
             {
                 args.extend(["-tag:v".to_string(), "hvc1".to_string()]);
             }
-            if let Some(p) = pass_num {
-                if v.codec == "libx264" {
+            if v.codec == "libx264" {
+                if let Some(p) = pass_num {
                     args.extend([
                         "-pass".to_string(),
                         p.to_string(),
                         "-passlogfile".to_string(),
                         pass_logfile.to_string(),
                     ]);
-                } else {
-                    let mut x265_parts =
-                        vec![format!("pass={p}"), format!("stats={pass_logfile}.log")];
-                    if rc == "lossless" {
-                        x265_parts.insert(0, "lossless=1".to_string());
-                    }
-                    if let Some(pos) = args.iter().position(|a| a == "-x265-params") {
-                        args[pos + 1] = x265_parts.join(":");
-                    } else {
-                        args.extend(["-x265-params".to_string(), x265_parts.join(":")]);
-                    }
                 }
             }
+            append_video_library_args(v, rc, pass_num, pass_logfile, &mut args, &mut messages);
         }
         "libsvtav1" => {
             if rc == "crf" {
@@ -1313,9 +1727,7 @@ fn build_video_codec_args(
             if !v.preset.is_empty() {
                 args.extend(["-preset".to_string(), v.preset.clone()]);
             }
-            if !v.tune.is_empty() {
-                args.extend(["-svtav1-params".to_string(), format!("tune={}", v.tune)]);
-            }
+            append_video_library_args(v, rc, pass_num, pass_logfile, &mut args, &mut messages);
         }
         "libaom-av1" => {
             if rc == "crf" {
@@ -1332,6 +1744,7 @@ fn build_video_codec_args(
                 args.extend(["-cpu-used".to_string(), v.preset.clone()]);
             }
             args.extend(["-row-mt".to_string(), "1".to_string()]);
+            append_video_library_args(v, rc, pass_num, pass_logfile, &mut args, &mut messages);
             if let Some(p) = pass_num {
                 args.extend([
                     "-pass".to_string(),
@@ -1360,6 +1773,7 @@ fn build_video_codec_args(
             if !v.profile.is_empty() {
                 args.extend(["-profile:v".to_string(), v.profile.clone()]);
             }
+            append_video_library_args(v, rc, pass_num, pass_logfile, &mut args, &mut messages);
             if let Some(p) = pass_num {
                 args.extend([
                     "-pass".to_string(),
@@ -1417,6 +1831,7 @@ fn build_video_codec_args(
             {
                 args.extend(["-tag:v".to_string(), "hvc1".to_string()]);
             }
+            append_video_library_args(v, rc, pass_num, pass_logfile, &mut args, &mut messages);
         }
         "h264_qsv" | "hevc_qsv" => {
             if rc == "cq" {
@@ -1430,6 +1845,7 @@ fn build_video_codec_args(
             if !v.profile.is_empty() {
                 args.extend(["-profile:v".to_string(), v.profile.clone()]);
             }
+            append_video_library_args(v, rc, pass_num, pass_logfile, &mut args, &mut messages);
         }
         "h264_amf" | "hevc_amf" => {
             match rc {
@@ -1466,6 +1882,7 @@ fn build_video_codec_args(
             if !v.profile.is_empty() {
                 args.extend(["-profile:v".to_string(), v.profile.clone()]);
             }
+            append_video_library_args(v, rc, pass_num, pass_logfile, &mut args, &mut messages);
         }
         "prores_ks" => {
             let prof = if v.profile.is_empty() {

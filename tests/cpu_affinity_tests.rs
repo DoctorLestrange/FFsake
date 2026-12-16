@@ -241,3 +241,58 @@ fn test_real_ffmpeg_spawn_and_live_affinity_enforcement() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_sequential_multi_file_affinity_enforcement() {
+    let Ok(ffmpeg) = which::which("ffmpeg") else {
+        eprintln!("Skipping sequential multi-file affinity test: ffmpeg not found on PATH.");
+        return;
+    };
+    let topo = detect_cpu_topology();
+    if !topo.supports_custom_mask || topo.allowed_cpus.len() < 2 {
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!("ffsake_cpu_multi_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+
+    let chosen = vec![topo.allowed_cpus[0], topo.allowed_cpus[1]];
+    let constraint = CpuConstraint::CustomCores(chosen.clone());
+
+    for job_idx in 1..=2 {
+        let out_file = dir.join(format!("job_{job_idx}.mp4"));
+        let args: Vec<String> = vec![
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=128x72:rate=30",
+            "-t",
+            "0.8",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            &out_file.to_string_lossy(),
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        let mut child = spawn_ffmpeg_constrained(&ffmpeg, &args, Some(&dir), &topo, &constraint)
+            .unwrap_or_else(|e| panic!("Job {job_idx} spawn failed: {e}"));
+        let pid = child.id();
+        let observed = query_process_affinity_cpus(pid);
+        assert_eq!(
+            observed.as_deref(),
+            Some(chosen.as_slice()),
+            "Sequential job {job_idx} did not enforce custom affinity {chosen:?}"
+        );
+        let status = child.wait().expect("Wait failed");
+        assert!(status.success(), "Job {job_idx} failed: {status}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

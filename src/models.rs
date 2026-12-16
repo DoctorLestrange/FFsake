@@ -248,6 +248,22 @@ pub struct VideoConfig {
     pub gop_size: i32,
     pub hevc_hvc1_tag: bool,
     pub two_pass: bool,
+    // Codec library tuning & parameter overrides ("" / -1 = Auto)
+    pub sao_mode: String,
+    pub deblock_mode: String,
+    pub deblock_alpha: i32,
+    pub deblock_beta: i32,
+    pub aq_mode: String,
+    pub aq_strength: String,
+    pub psy_rd: String,
+    pub psy_rdoq: String,
+    pub loop_cdef: String,
+    pub loop_restoration: String,
+    pub bframes: i32,
+    pub ref_frames: i32,
+    pub lookahead: i32,
+    pub film_grain: i32,
+    pub codec_params: String,
 }
 
 impl Default for VideoConfig {
@@ -269,6 +285,21 @@ impl Default for VideoConfig {
             gop_size: 0,
             hevc_hvc1_tag: true,
             two_pass: false,
+            sao_mode: String::new(),
+            deblock_mode: String::new(),
+            deblock_alpha: 0,
+            deblock_beta: 0,
+            aq_mode: String::new(),
+            aq_strength: String::new(),
+            psy_rd: String::new(),
+            psy_rdoq: String::new(),
+            loop_cdef: String::new(),
+            loop_restoration: String::new(),
+            bframes: -1,
+            ref_frames: -1,
+            lookahead: -1,
+            film_grain: -1,
+            codec_params: String::new(),
         }
     }
 }

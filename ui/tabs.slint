@@ -317,6 +317,223 @@ export component VideoTabView inherits ScrollView {
                 }
             }
         }
+
+        if AppState.vlib_show_section : FGroup {
+            title: "ENCODER LIBRARY TUNING & PARAMS";
+            property <bool> enc_on: AppState.video_mode_idx == 0;
+
+            if AppState.vlib_show_sao : FFormRow {
+                label: "SAO (x265):";
+                FCombo {
+                    enabled: enc_on;
+                    model: AppState.vlib_sao_labels;
+                    current-index <=> AppState.vlib_sao_idx;
+                    selected(_) => { AppState.config_changed(); }
+                }
+            }
+
+            if AppState.vlib_show_deblock : FFormRow {
+                label: "Deblocking Filter:";
+                FCombo {
+                    enabled: enc_on;
+                    model: AppState.vlib_deblock_labels;
+                    current-index <=> AppState.vlib_deblock_idx;
+                    selected(idx) => { AppState.vlib_deblock_changed(idx); }
+                }
+            }
+
+            if AppState.vlib_show_deblock && AppState.vlib_show_deblock_offsets : FFormRow {
+                label: "Deblock Offsets:";
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Alpha:"; font-size: 12px; color: Theme.text_secondary; vertical-alignment: center; }
+                    FSpin {
+                        horizontal-stretch: 1;
+                        enabled: enc_on;
+                        minimum: -6;
+                        maximum: 6;
+                        value <=> AppState.vlib_deblock_alpha;
+                        value-changed(_) => { AppState.config_changed(); }
+                    }
+                    Text { text: "Beta:"; font-size: 12px; color: Theme.text_secondary; vertical-alignment: center; }
+                    FSpin {
+                        horizontal-stretch: 1;
+                        enabled: enc_on;
+                        minimum: -6;
+                        maximum: 6;
+                        value <=> AppState.vlib_deblock_beta;
+                        value-changed(_) => { AppState.config_changed(); }
+                    }
+                }
+            }
+
+            if AppState.vlib_show_av1_filters : FFormRow {
+                label: "AV1 Loop Filters:";
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "CDEF:"; font-size: 12px; color: Theme.text_secondary; vertical-alignment: center; }
+                    FCombo {
+                        horizontal-stretch: 1;
+                        enabled: enc_on;
+                        model: AppState.vlib_toggle_labels;
+                        current-index <=> AppState.vlib_cdef_idx;
+                        selected(_) => { AppState.config_changed(); }
+                    }
+                    Text { text: "Restoration:"; font-size: 12px; color: Theme.text_secondary; vertical-alignment: center; }
+                    FCombo {
+                        horizontal-stretch: 1;
+                        enabled: enc_on;
+                        model: AppState.vlib_toggle_labels;
+                        current-index <=> AppState.vlib_restoration_idx;
+                        selected(_) => { AppState.config_changed(); }
+                    }
+                }
+            }
+
+            if AppState.vlib_show_aq : FFormRow {
+                label: "Adaptive Quant (AQ):";
+                HorizontalLayout {
+                    spacing: 8px;
+                    FCombo {
+                        horizontal-stretch: 1.3;
+                        enabled: enc_on;
+                        model: AppState.vlib_aq_labels;
+                        current-index <=> AppState.vlib_aq_idx;
+                        selected(_) => { AppState.config_changed(); }
+                    }
+                    if AppState.vlib_show_aq_strength : Text {
+                        text: "Strength:";
+                        font-size: 12px;
+                        color: Theme.text_secondary;
+                        vertical-alignment: center;
+                    }
+                    if AppState.vlib_show_aq_strength : FInput {
+                        horizontal-stretch: 0.7;
+                        enabled: enc_on;
+                        text <=> AppState.vlib_aq_strength;
+                        placeholder: AppState.vlib_aq_strength_placeholder;
+                        edited(_) => { AppState.config_changed(); }
+                    }
+                }
+            }
+
+            if AppState.vlib_show_psy : FFormRow {
+                label: "Psychovisual (Psy):";
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Psy-RD:"; font-size: 12px; color: Theme.text_secondary; vertical-alignment: center; }
+                    FInput {
+                        horizontal-stretch: 1;
+                        enabled: enc_on;
+                        text <=> AppState.vlib_psy_rd;
+                        placeholder: AppState.vlib_psy_rd_placeholder;
+                        edited(_) => { AppState.config_changed(); }
+                    }
+                    if AppState.vlib_show_psy_rdoq : Text {
+                        text: "Psy-RDOQ:";
+                        font-size: 12px;
+                        color: Theme.text_secondary;
+                        vertical-alignment: center;
+                    }
+                    if AppState.vlib_show_psy_rdoq : FInput {
+                        horizontal-stretch: 1;
+                        enabled: enc_on;
+                        text <=> AppState.vlib_psy_rdoq;
+                        placeholder: "Auto (e.g. 1.0)";
+                        edited(_) => { AppState.config_changed(); }
+                    }
+                }
+            }
+
+            if AppState.vlib_show_bframes || AppState.vlib_show_refs : FFormRow {
+                label: "B-Frames & Refs:";
+                HorizontalLayout {
+                    spacing: 8px;
+                    if AppState.vlib_show_bframes : Text {
+                        text: "B-Frames:";
+                        font-size: 12px;
+                        color: Theme.text_secondary;
+                        vertical-alignment: center;
+                    }
+                    if AppState.vlib_show_bframes : FSpin {
+                        horizontal-stretch: 1;
+                        enabled: enc_on;
+                        minimum: -1;
+                        maximum: AppState.vlib_bframes_max;
+                        special-min-text: "Auto";
+                        value <=> AppState.vlib_bframes;
+                        value-changed(_) => { AppState.config_changed(); }
+                    }
+                    if AppState.vlib_show_refs : Text {
+                        text: "Ref Frames:";
+                        font-size: 12px;
+                        color: Theme.text_secondary;
+                        vertical-alignment: center;
+                    }
+                    if AppState.vlib_show_refs : FSpin {
+                        horizontal-stretch: 1;
+                        enabled: enc_on;
+                        minimum: 0;
+                        maximum: AppState.vlib_refs_max;
+                        special-min-text: "Auto";
+                        value <=> AppState.vlib_refs;
+                        value-changed(_) => { AppState.config_changed(); }
+                    }
+                }
+            }
+
+            if AppState.vlib_show_lookahead || AppState.vlib_show_grain : FFormRow {
+                label: AppState.vlib_show_lookahead ? "RC Lookahead:" : "Film Grain:";
+                HorizontalLayout {
+                    spacing: 8px;
+                    if AppState.vlib_show_lookahead : FSpin {
+                        horizontal-stretch: 1;
+                        enabled: enc_on;
+                        minimum: -1;
+                        maximum: AppState.vlib_lookahead_max;
+                        suffix: "frames";
+                        special-min-text: "Auto";
+                        value <=> AppState.vlib_lookahead;
+                        value-changed(_) => { AppState.config_changed(); }
+                    }
+                    if AppState.vlib_show_grain : Text {
+                        text: "Film Grain:";
+                        font-size: 12px;
+                        color: Theme.text_secondary;
+                        vertical-alignment: center;
+                    }
+                    if AppState.vlib_show_grain : FSpin {
+                        horizontal-stretch: 1;
+                        enabled: enc_on;
+                        minimum: -1;
+                        maximum: 50;
+                        special-min-text: "Off";
+                        value <=> AppState.vlib_film_grain;
+                        value-changed(_) => { AppState.config_changed(); }
+                    }
+                }
+            }
+
+            if AppState.vlib_show_params : FFormRow {
+                label: AppState.vlib_params_label;
+                FInput {
+                    enabled: enc_on;
+                    text <=> AppState.vlib_codec_params;
+                    placeholder: AppState.vlib_params_placeholder;
+                    edited(_) => { AppState.config_changed(); }
+                }
+            }
+
+            if AppState.vlib_hint_text != "" : FFormRow {
+                label: "";
+                Text {
+                    text: AppState.vlib_hint_text;
+                    font-size: 11px;
+                    color: Theme.text_muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
     }
 }
 

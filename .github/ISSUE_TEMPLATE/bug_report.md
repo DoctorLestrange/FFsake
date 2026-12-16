@@ -10,7 +10,7 @@ A clear description of what happened.
 
 **Environment**
 - OS: [e.g. Windows 11, Ubuntu 24.04]
-- FFsake version / install type: [e.g. v0.3.1 standalone or from source]
+- FFsake version / install type: [e.g. v0.4.0 standalone or from source]
 - FFmpeg version: [output of `ffmpeg -version`]
 
 **Steps to reproduce**

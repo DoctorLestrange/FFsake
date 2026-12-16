@@ -397,13 +397,18 @@ mod platform {
             cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
             let mut child = cmd.spawn()?;
             let handle = child.as_raw_handle();
-            let _ = unsafe { SetProcessAffinityMask(handle, desired_mask) };
+            let set_ok = unsafe { SetProcessAffinityMask(handle, desired_mask) };
             let nt_status = unsafe { NtResumeProcess(handle) };
             if nt_status != 0 {
                 let _ = child.kill();
                 return Err(std::io::Error::other(format!(
                     "Failed to resume suspended ffmpeg process (NTSTATUS 0x{nt_status:08X})"
                 )));
+            }
+            if set_ok == 0
+                || query_process_affinity_cpus(child.id()).as_deref() != Some(cores.as_slice())
+            {
+                let _ = apply_live_cpu_constraint(child.id(), topo, constraint);
             }
             Ok(child)
         } else {

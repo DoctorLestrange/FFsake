@@ -464,3 +464,317 @@ fn test_batch_command_construction_and_shells() {
         1
     );
 }
+
+fn build_video_cmd(
+    video: VideoConfig,
+    container: &str,
+) -> (
+    String,
+    Vec<String>,
+    Vec<ffsake::command_builder::ValidationMessage>,
+) {
+    let cfg = EncodingConfig {
+        input_path: "clip.mp4".into(),
+        output_path: format!("out.{container}"),
+        container: container.into(),
+        video,
+        audio: AudioConfig {
+            mode: "none".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let res = validate_and_build(&cfg, None, "ffmpeg", ShellStyle::Bash, false, false);
+    let first_pass = res.commands.first().cloned().unwrap_or_default();
+    (res.formatted_command, first_pass, res.messages)
+}
+
+#[test]
+fn test_encoder_library_tuning_flags() {
+    // 1a. libx265: lossless + SAO + comma-separated deblock + AQ + psy + bframes + ref + lookahead + custom
+    let (_, args265_lossless, msgs265_l) = build_video_cmd(
+        VideoConfig {
+            codec: "libx265".into(),
+            rate_control: "lossless".into(),
+            sao_mode: "limited".into(),
+            deblock_mode: "custom".into(),
+            deblock_alpha: -1,
+            deblock_beta: -2,
+            aq_mode: "3".into(),
+            aq_strength: "0.85".into(),
+            psy_rd: "2.0".into(),
+            psy_rdoq: "1.2".into(),
+            bframes: 6,
+            ref_frames: 5,
+            lookahead: 40,
+            codec_params: "strong-intra-smoothing=0:cutree=1".into(),
+            ..Default::default()
+        },
+        "mkv",
+    );
+    assert!(!msgs265_l.iter().any(|m| m.level == MessageLevel::Error));
+    assert_eq!(
+        args265_lossless
+            .iter()
+            .filter(|a| *a == "-x265-params")
+            .count(),
+        1
+    );
+    let l_pos = args265_lossless
+        .iter()
+        .position(|a| a == "-x265-params")
+        .unwrap();
+    let l_val = &args265_lossless[l_pos + 1];
+    for expected in [
+        "lossless=1",
+        "sao=1",
+        "limit-sao=1",
+        "deblock=-1,-2",
+        "aq-mode=3",
+        "aq-strength=0.85",
+        "psy-rd=2.0",
+        "psy-rdoq=1.2",
+        "bframes=6",
+        "ref=5",
+        "rc-lookahead=40",
+        "strong-intra-smoothing=0",
+        "cutree=1",
+    ] {
+        assert!(l_val.contains(expected), "missing {expected} in {l_val}");
+    }
+
+    // 1b. libx265: 2-pass VBR merges pass/stats with library params into one -x265-params
+    let x265_2p = VideoConfig {
+        codec: "libx265".into(),
+        rate_control: "vbr".into(),
+        bitrate_kbps: 4000,
+        sao_mode: "off".into(),
+        deblock_mode: "off".into(),
+        bframes: 4,
+        two_pass: true,
+        codec_params: "cutree=1".into(),
+        ..Default::default()
+    };
+    let res265 = validate_and_build(
+        &EncodingConfig {
+            input_path: "clip.mp4".into(),
+            output_path: "out.mkv".into(),
+            container: "mkv".into(),
+            video: x265_2p,
+            audio: AudioConfig {
+                mode: "none".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        None,
+        "ffmpeg",
+        ShellStyle::Bash,
+        true,
+        false,
+    );
+    assert!(!res265.has_errors());
+    assert_eq!(res265.commands.len(), 2);
+    for (idx, args) in res265.commands.iter().enumerate() {
+        let count_x265_params = args.iter().filter(|a| *a == "-x265-params").count();
+        assert_eq!(
+            count_x265_params, 1,
+            "expected exactly 1 merged -x265-params flag"
+        );
+        let pos = args.iter().position(|a| a == "-x265-params").unwrap();
+        let val = &args[pos + 1];
+        assert!(val.contains("sao=0"));
+        assert!(val.contains("no-deblock=1"));
+        assert!(val.contains("bframes=4"));
+        assert!(val.contains("cutree=1"));
+        assert!(val.contains(&format!("pass={}", idx + 1)));
+    }
+
+    // Warn on out-of-range x265 aq-strength / psy-rd / psy-rdoq and clamp ref <= 8
+    let (_, args265_range, warn_range) = build_video_cmd(
+        VideoConfig {
+            codec: "libx265".into(),
+            aq_strength: "4.5".into(),
+            psy_rd: "6.0".into(),
+            psy_rdoq: "60.0".into(),
+            ref_frames: 12,
+            ..Default::default()
+        },
+        "mkv",
+    );
+    assert!(warn_range.iter().any(|m| m.message.contains("AQ Strength")));
+    assert!(warn_range.iter().any(|m| m.message.contains("Psy-RD")));
+    assert!(warn_range.iter().any(|m| m.message.contains("Psy-RDOQ")));
+    assert!(warn_range
+        .iter()
+        .any(|m| m.message.contains("8 reference frames")));
+    let r_pos = args265_range
+        .iter()
+        .position(|a| a == "-x265-params")
+        .unwrap();
+    assert_eq!(args265_range[r_pos + 1], "ref=8");
+
+    // Warn when colon is mistakenly used for deblock offset inside custom x265 params
+    let (_, _, warn_msgs) = build_video_cmd(
+        VideoConfig {
+            codec: "libx265".into(),
+            codec_params: "deblock=-1:-1".into(),
+            ..Default::default()
+        },
+        "mkv",
+    );
+    assert!(warn_msgs
+        .iter()
+        .any(|m| m.level == MessageLevel::Warning && m.message.contains("comma")));
+
+    // 2. libx264: -deblock alpha:beta + -aq-mode + -aq-strength + -psy-rd + -bf/-refs/-rc-lookahead + -x264-params
+    let (cmd264, args264, _) = build_video_cmd(
+        VideoConfig {
+            codec: "libx264".into(),
+            deblock_mode: "custom".into(),
+            deblock_alpha: -1,
+            deblock_beta: 0,
+            aq_mode: "3".into(),
+            aq_strength: "0.8".into(),
+            psy_rd: "1.0:0.15".into(),
+            bframes: 4,
+            ref_frames: 4,
+            lookahead: 45,
+            codec_params: "mbtree=1".into(),
+            ..Default::default()
+        },
+        "mp4",
+    );
+    assert!(args264.windows(2).any(|w| w == ["-deblock", "-1:0"]));
+    assert!(args264.windows(2).any(|w| w == ["-aq-mode", "3"]));
+    assert!(args264.windows(2).any(|w| w == ["-aq-strength", "0.8"]));
+    assert!(args264.windows(2).any(|w| w == ["-psy-rd", "1.0:0.15"]));
+    assert!(args264.windows(2).any(|w| w == ["-bf", "4"]));
+    assert!(args264.windows(2).any(|w| w == ["-refs", "4"]));
+    assert!(args264.windows(2).any(|w| w == ["-rc-lookahead", "45"]));
+    assert!(cmd264.contains("-x264-params mbtree=1"));
+
+    // 3. libsvtav1: tune + DLF + CDEF + restoration + AQ + lookahead + film-grain + custom params merged
+    let (_, args_svt, _) = build_video_cmd(
+        VideoConfig {
+            codec: "libsvtav1".into(),
+            tune: "0".into(),
+            deblock_mode: "off".into(),
+            loop_cdef: "off".into(),
+            loop_restoration: "on".into(),
+            aq_mode: "2".into(),
+            lookahead: 60,
+            film_grain: 12,
+            codec_params: "enable-overlays=1".into(),
+            ..Default::default()
+        },
+        "mkv",
+    );
+    let svt_pos = args_svt.iter().position(|a| a == "-svtav1-params").unwrap();
+    let svt_val = &args_svt[svt_pos + 1];
+    assert!(svt_val.contains("tune=0"));
+    assert!(svt_val.contains("enable-dlf=0"));
+    assert!(svt_val.contains("enable-cdef=0"));
+    assert!(svt_val.contains("enable-restoration=1"));
+    assert!(svt_val.contains("aq-mode=2"));
+    assert!(svt_val.contains("lookahead=60"));
+    assert!(svt_val.contains("film-grain=12"));
+    assert!(svt_val.contains("enable-overlays=1"));
+
+    // 4. libaom-av1 (lag <= 48) & libvpx-vp9 (lag <= 25)
+    let (_, args_aom, _) = build_video_cmd(
+        VideoConfig {
+            codec: "libaom-av1".into(),
+            loop_cdef: "off".into(),
+            loop_restoration: "on".into(),
+            aq_mode: "1".into(),
+            lookahead: 100,
+            codec_params: "enable-qm=1".into(),
+            ..Default::default()
+        },
+        "mkv",
+    );
+    assert!(args_aom.windows(2).any(|w| w == ["-enable-cdef", "0"]));
+    assert!(args_aom
+        .windows(2)
+        .any(|w| w == ["-enable-restoration", "1"]));
+    assert!(args_aom.windows(2).any(|w| w == ["-aq-mode", "1"]));
+    assert!(args_aom.windows(2).any(|w| w == ["-lag-in-frames", "48"]));
+    assert!(args_aom
+        .windows(2)
+        .any(|w| w == ["-aom-params", "enable-qm=1"]));
+
+    let (_, args_vp9, _) = build_video_cmd(
+        VideoConfig {
+            codec: "libvpx-vp9".into(),
+            aq_mode: "2".into(),
+            lookahead: 100,
+            ..Default::default()
+        },
+        "webm",
+    );
+    assert!(args_vp9.windows(2).any(|w| w == ["-aq-mode", "2"]));
+    assert!(args_vp9.windows(2).any(|w| w == ["-lag-in-frames", "25"]));
+
+    // 5. NVENC, QSV, AMF (checking h264_amf -bf vs hevc_amf omission)
+    let (_, args_nv, _) = build_video_cmd(
+        VideoConfig {
+            codec: "hevc_nvenc".into(),
+            rate_control: "cq".into(),
+            aq_mode: "both".into(),
+            aq_strength: "8".into(),
+            bframes: 3,
+            lookahead: 32,
+            ..Default::default()
+        },
+        "mp4",
+    );
+    assert!(args_nv.windows(2).any(|w| w == ["-spatial-aq", "1"]));
+    assert!(args_nv.windows(2).any(|w| w == ["-temporal-aq", "1"]));
+    assert!(args_nv.windows(2).any(|w| w == ["-aq-strength", "8"]));
+    assert!(args_nv.windows(2).any(|w| w == ["-bf", "3"]));
+    assert!(args_nv.windows(2).any(|w| w == ["-rc-lookahead", "32"]));
+
+    let (_, args_qsv, _) = build_video_cmd(
+        VideoConfig {
+            codec: "h264_qsv".into(),
+            rate_control: "vbr".into(),
+            deblock_mode: "off".into(),
+            lookahead: 40,
+            codec_params: "rdo=1".into(),
+            ..Default::default()
+        },
+        "mp4",
+    );
+    assert!(args_qsv.windows(2).any(|w| w == ["-dblk_idc", "1"]));
+    assert!(args_qsv
+        .windows(2)
+        .any(|w| w == ["-look_ahead_depth", "40"]));
+    assert!(args_qsv.windows(2).any(|w| w == ["-qsv_params", "rdo=1"]));
+
+    let (_, args_amf_h264, _) = build_video_cmd(
+        VideoConfig {
+            codec: "h264_amf".into(),
+            rate_control: "vbr".into(),
+            aq_mode: "vbaq".into(),
+            bframes: 2,
+            ..Default::default()
+        },
+        "mp4",
+    );
+    assert!(args_amf_h264.windows(2).any(|w| w == ["-vbaq", "1"]));
+    assert!(args_amf_h264.windows(2).any(|w| w == ["-bf", "2"]));
+
+    let (_, args_amf_hevc, _) = build_video_cmd(
+        VideoConfig {
+            codec: "hevc_amf".into(),
+            rate_control: "vbr".into(),
+            aq_mode: "vbaq".into(),
+            bframes: 2,
+            ..Default::default()
+        },
+        "mp4",
+    );
+    assert!(args_amf_hevc.windows(2).any(|w| w == ["-vbaq", "1"]));
+    assert!(!args_amf_hevc.iter().any(|a| a == "-bf"));
+}

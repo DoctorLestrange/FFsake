@@ -5,7 +5,7 @@
 
   <p>
     <a href="https://github.com/DoctorLestrange/FFsake/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-cargo%20test-3a3a3a?style=flat-square" alt="CI" /></a>
-    <a href="https://github.com/DoctorLestrange/FFsake/releases"><img src="https://img.shields.io/badge/release-v0.3.1-D98A3C?style=flat-square" alt="Release v0.3.1" /></a>
+    <a href="https://github.com/DoctorLestrange/FFsake/releases"><img src="https://img.shields.io/badge/release-v0.4.0-D98A3C?style=flat-square" alt="Release v0.4.0" /></a>
     <img src="https://img.shields.io/badge/rust-stable-3a3a3a?style=flat-square" alt="Rust" />
     <img src="https://img.shields.io/badge/UI-Slint-3a3a3a?style=flat-square" alt="Slint" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3a3a3a?style=flat-square" alt="MIT License" /></a>
@@ -23,6 +23,7 @@
 - **Codec-Accurate Command Generation**:
   - Software encoders: `libx264`, `libx265` (with `-tag:v hvc1` & 2-pass `x265-params`), `libsvtav1`, `libaom-av1`, `libvpx-vp9` (with `-b:v 0` for CRF), `prores_ks`, `ffv1`, and palette-generated `gif`.
   - Hardware encoders: NVIDIA NVENC (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc`), Intel QSV (`h264_qsv`, `hevc_qsv`), and AMD AMF (`h264_amf`, `hevc_amf`).
+  - Encoder Library Tuning: Codec-aware controls for **SAO** (`libx265`), **Deblocking Filter** (`alpha`/`beta`, disable, SVT-AV1 DLF, QSV `dblk_idc`), **AV1 CDEF & Loop Restoration**, **Adaptive Quantization (AQ & Strength)**, **Psychovisual (`psy-rd` / `psy-rdoq`)**, **B-Frames**, **Reference Frames**, **RC Lookahead**, **Film Grain Synthesis** (`libsvtav1`), and merged custom library parameter strings (`-x265-params`, `-x264-params`, `-svtav1-params`, `-aom-params`, `-qsv_params`).
   - Audio encoders: `aac`, `libopus`, `libmp3lame`, `flac`, `ac3`, `eac3`, `libvorbis`, `pcm_s16le`, `alac`, plus EBU R128 loudness normalization (`loudnorm`).
 - **Intelligent Resolution & Scaling**:
   - Presets for `4K (2160p)`, `1440p`, `1080p`, `720p`, `480p`, `360p`, and custom dimensions (automatically adapting for portrait vs. landscape inputs).
@@ -36,16 +37,16 @@
 
 ---
 
-## Download Standalone App (`v0.3.1`)
+## Download Standalone App (`v0.4.0`)
 
 Prebuilt native installers and portable archives (requiring **no Rust or external UI libraries**) are available on the [**Releases**](https://github.com/DoctorLestrange/FFsake/releases) page:
 
 | Platform | Download | Notes |
 | --- | --- | --- |
-| **Windows Installer (x64)** | `FFsake-v0.3.1-windows-x64-setup.exe` | Standard Windows installer (`FFsake.exe` + `ffsake-runner.exe`, Start Menu shortcuts & uninstaller) |
-| **Windows Portable (x64)** | `FFsake-v0.3.1-windows-x64.zip` | Extract and launch `FFsake.exe` or `ffsake-runner.exe` |
-| **Linux Package (Debian / Ubuntu x64)** | `FFsake-v0.3.1-linux-x64.deb` | Install via `sudo apt install ./FFsake-v0.3.1-linux-x64.deb` |
-| **Linux Portable / Script Installer (x64)** | `FFsake-v0.3.1-linux-x64.tar.gz` | Run `./FFsake`, `./ffsake-runner`, or `./install.sh` for desktop integration |
+| **Windows Installer (x64)** | `FFsake-v0.4.0-windows-x64-setup.exe` | Standard Windows installer (`FFsake.exe` + `ffsake-runner.exe`, Start Menu shortcuts & uninstaller) |
+| **Windows Portable (x64)** | `FFsake-v0.4.0-windows-x64.zip` | Extract and launch `FFsake.exe` or `ffsake-runner.exe` |
+| **Linux Package (Debian / Ubuntu x64)** | `FFsake-v0.4.0-linux-x64.deb` | Install via `sudo apt install ./FFsake-v0.4.0-linux-x64.deb` |
+| **Linux Portable / Script Installer (x64)** | `FFsake-v0.4.0-linux-x64.tar.gz` | Run `./FFsake`, `./ffsake-runner`, or `./install.sh` for desktop integration |
 
 > **FFmpeg Requirement:** FFsake uses `ffmpeg` and `ffprobe` on your system `PATH` (or placed next to the `FFsake` executable, or configured under **Settings**).
 

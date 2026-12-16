@@ -3,7 +3,8 @@
 #[cfg(target_os = "macos")]
 use ffsake::cpu_affinity::MacCpuGovernor;
 use ffsake::cpu_affinity::{
-    apply_live_cpu_constraint, detect_cpu_topology, format_cpu_summary, normalize_custom_cores,
+    apply_live_cpu_constraint, detect_cpu_topology, format_core_list_compact, format_cpu_summary,
+    normalize_custom_cores, query_process_affinity_cpus, resolve_target_cores,
     spawn_ffmpeg_constrained, CpuConstraint, CpuTopology,
 };
 use ffsake::ffprobe::{check_binary_version, resolve_binary};
@@ -14,7 +15,7 @@ use ffsake::runner_core::{
     probe_job_duration, ConsoleBuffer, EncodeJob, JobStatus, OverwriteHint, ProgressSnapshot,
 };
 use ffsake::single_instance::{acquire_or_forward, InstanceAcquireResult, IpcHandoffMessage};
-use slint::{CloseRequestResponse, ModelRc, Timer, TimerMode, VecModel};
+use slint::{CloseRequestResponse, Model, ModelRc, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::Read;
@@ -236,6 +237,10 @@ struct RunnerController {
     cpu_constraint: Arc<Mutex<CpuConstraint>>,
     user_paused: Arc<AtomicBool>,
     draft_custom_cores: Vec<usize>,
+    draft_cpu_limit_mode: String,
+    draft_cpu_thread_count: i32,
+    draft_cpu_prefer_physical: bool,
+    cpu_has_pending_changes: bool,
 
     // Window tracking
     pending_initial_maximize: bool,
@@ -274,6 +279,9 @@ impl RunnerController {
         if draft_custom_cores.is_empty() {
             draft_custom_cores = cpu_topo.allowed_cpus.clone();
         }
+        let draft_cpu_limit_mode = settings.cpu_limit_mode.clone();
+        let draft_cpu_thread_count = settings.cpu_thread_count;
+        let draft_cpu_prefer_physical = settings.cpu_prefer_physical;
         Self {
             persistence,
             last_normal_width: settings.window_width,
@@ -296,6 +304,10 @@ impl RunnerController {
             cpu_constraint: Arc::new(Mutex::new(initial_constraint)),
             user_paused: Arc::new(AtomicBool::new(false)),
             draft_custom_cores,
+            draft_cpu_limit_mode,
+            draft_cpu_thread_count,
+            draft_cpu_prefer_physical,
+            cpu_has_pending_changes: false,
             autosave_timer: Timer::default(),
             poll_timer: Timer::default(),
             copy_timer: Timer::default(),
@@ -311,6 +323,31 @@ impl RunnerController {
             &self.settings.cpu_custom_cores,
             &self.cpu_topo,
         )
+    }
+
+    fn reset_cpu_draft_to_committed(&mut self) {
+        self.draft_cpu_limit_mode = self.settings.cpu_limit_mode.clone();
+        self.draft_cpu_thread_count = self.settings.cpu_thread_count;
+        self.draft_cpu_prefer_physical = self.settings.cpu_prefer_physical;
+        let mut custom =
+            normalize_custom_cores(&self.settings.cpu_custom_cores, &self.cpu_topo.allowed_cpus);
+        if custom.is_empty() {
+            custom = self.cpu_topo.allowed_cpus.clone();
+        }
+        self.draft_custom_cores = custom;
+        self.cpu_has_pending_changes = false;
+    }
+
+    fn recompute_cpu_pending(&mut self) {
+        if self.draft_cpu_limit_mode == "custom" {
+            self.cpu_has_pending_changes = self.settings.cpu_limit_mode != "custom";
+        } else if self.draft_cpu_limit_mode == "count" {
+            self.cpu_has_pending_changes = self.settings.cpu_limit_mode != "count"
+                || self.draft_cpu_thread_count != self.settings.cpu_thread_count
+                || self.draft_cpu_prefer_physical != self.settings.cpu_prefer_physical;
+        } else {
+            self.cpu_has_pending_changes = self.settings.cpu_limit_mode != "all";
+        }
     }
 
     fn sync_cpu_ui(&self, ui: &RunnerWindow) {
@@ -329,7 +366,12 @@ impl RunnerController {
         };
         st.set_cpu_mode_labels(ModelRc::new(VecModel::from(mode_labels)));
 
-        let mode_idx = match self.settings.cpu_limit_mode.as_str() {
+        let shown_mode = if self.cpu_has_pending_changes {
+            self.draft_cpu_limit_mode.as_str()
+        } else {
+            self.settings.cpu_limit_mode.as_str()
+        };
+        let mode_idx = match shown_mode {
             "count" => 1,
             "custom" if self.cpu_topo.supports_custom_mask => 2,
             _ => 0,
@@ -337,11 +379,29 @@ impl RunnerController {
         st.set_cpu_mode_idx(mode_idx);
         let max_cores = self.cpu_topo.allowed_cpus.len().max(1) as i32;
         st.set_cpu_max_cores(max_cores);
-        st.set_cpu_thread_count(self.settings.cpu_thread_count.clamp(1, max_cores));
-        st.set_cpu_prefer_physical(self.settings.cpu_prefer_physical);
+        let shown_count = if self.cpu_has_pending_changes {
+            self.draft_cpu_thread_count
+        } else {
+            self.settings.cpu_thread_count
+        };
+        let shown_phys = if self.cpu_has_pending_changes {
+            self.draft_cpu_prefer_physical
+        } else {
+            self.settings.cpu_prefer_physical
+        };
+        st.set_cpu_thread_count(shown_count.clamp(1, max_cores));
+        st.set_cpu_prefer_physical(shown_phys);
         st.set_cpu_supports_custom_mask(self.cpu_topo.supports_custom_mask);
         st.set_cpu_is_macos_quota(self.cpu_topo.is_macos_quota_only);
-        st.set_cpu_summary_text(format_cpu_summary(&self.cpu_topo, &constraint).into());
+        st.set_cpu_pending_changes(self.cpu_has_pending_changes);
+
+        let active_summary = format_cpu_summary(&self.cpu_topo, &constraint);
+        let summary_text = if self.cpu_has_pending_changes {
+            format!("Active: {active_summary} (pending)")
+        } else {
+            active_summary
+        };
+        st.set_cpu_summary_text(summary_text.into());
     }
 
     fn apply_cpu_change_to_active_process(&self) {
@@ -782,7 +842,21 @@ fn sync_runner_ui(ui: &RunnerWindow, ctrl_rc: &Rc<RefCell<RunnerController>>) {
 
     let _ = (console_rev, jobs_rev);
     if let Some(jobs_rows) = jobs_rows_opt {
-        st.set_queue_jobs(ModelRc::new(VecModel::from(jobs_rows)));
+        let existing_rc = st.get_queue_jobs();
+        if let Some(vec_model) = existing_rc
+            .as_any()
+            .downcast_ref::<VecModel<RunnerJobRow>>()
+        {
+            if vec_model.row_count() == jobs_rows.len() {
+                for (i, row) in jobs_rows.into_iter().enumerate() {
+                    vec_model.set_row_data(i, row);
+                }
+            } else {
+                st.set_queue_jobs(ModelRc::new(VecModel::from(jobs_rows)));
+            }
+        } else {
+            st.set_queue_jobs(ModelRc::new(VecModel::from(jobs_rows)));
+        }
     }
     st.set_queue_summary(queue_summary.into());
     st.set_is_running(is_running);
@@ -1177,11 +1251,50 @@ fn start_worker_thread(
                         mac_governor_limit(&cpu_topo, &pass_constraint),
                         user_paused.clone(),
                     );
+                    let expected_cores = resolve_target_cores(&cpu_topo, &pass_constraint);
+                    let verified_note = if let Some(ref cores) = expected_cores {
+                        if let Some(actual) = query_process_affinity_cpus(pid) {
+                            if actual != *cores {
+                                match apply_live_cpu_constraint(pid, &cpu_topo, &pass_constraint) {
+                                    Ok(s) => format!(
+                                        "[CPU] Job {}/{} (PID {pid}): {s}",
+                                        idx + 1,
+                                        total_jobs
+                                    ),
+                                    Err(e) => format!(
+                                        "[CPU] Job {}/{} (PID {pid}) warning: {e}",
+                                        idx + 1,
+                                        total_jobs
+                                    ),
+                                }
+                            } else {
+                                format!(
+                                    "[CPU] Job {}/{} (PID {pid}): pinned to CPUs {}",
+                                    idx + 1,
+                                    total_jobs,
+                                    format_core_list_compact(&actual)
+                                )
+                            }
+                        } else {
+                            format!(
+                                "[CPU] Job {}/{} (PID {pid}): {}",
+                                idx + 1,
+                                total_jobs,
+                                format_cpu_summary(&cpu_topo, &pass_constraint)
+                            )
+                        }
+                    } else {
+                        String::new()
+                    };
                     let mut eng = engine.lock().unwrap();
                     eng.active_pid = Some(pid);
                     #[cfg(target_os = "macos")]
                     {
                         eng.mac_governor = Some(gov);
+                    }
+                    if !verified_note.is_empty() {
+                        eng.console.push_line(verified_note);
+                        eng.console_revision += 1;
                     }
                 }
 
@@ -1389,12 +1502,12 @@ fn start_worker_thread(
                         j.status = JobStatus::Cancelled;
                     }
                 }
-                eng.jobs_revision += 1;
             }
             eng.is_running = false;
             eng.is_paused = false;
             eng.active_pid = None;
             eng.current_job_idx = None;
+            eng.jobs_revision += 1;
             if let Some(ps) = eng.pause_started_at.take() {
                 eng.paused_accumulated += ps.elapsed();
             }
@@ -1899,13 +2012,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         st.on_start_encode(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
             {
-                let c = ctrl_rc.borrow();
+                let mut c = ctrl_rc.borrow_mut();
                 if c.engine.lock().unwrap().is_running {
                     return;
+                }
+                if c.cpu_has_pending_changes {
+                    c.reset_cpu_draft_to_committed();
+                    c.sync_cpu_ui(&ui);
                 }
                 c.parse_command_box_into_queue(&ui, true);
                 let job_empty = c.engine.lock().unwrap().jobs.is_empty();
                 if job_empty {
+                    drop(c);
                     sync_runner_ui(&ui, &ctrl_rc);
                     return;
                 }
@@ -2223,7 +2341,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // --- CPU Cores / Threads Control Callbacks ---
+    // --- CPU Cores / Threads Control Callbacks (requires explicit confirmation) ---
     {
         let ui_weak = ui.as_weak();
         let ctrl_rc = ctrl.clone();
@@ -2237,8 +2355,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     2 if c.cpu_topo.supports_custom_mask => "custom",
                     _ => "all",
                 };
-                c.settings.cpu_limit_mode = mode.to_string();
                 if mode == "custom" {
+                    // Stage modal core picker WITHOUT altering committed settings until user clicks Apply.
                     let mut normalized = normalize_custom_cores(
                         &c.settings.cpu_custom_cores,
                         &c.cpu_topo.allowed_cpus,
@@ -2251,16 +2369,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .max(1);
                         normalized = c.cpu_topo.physical_first_order[..half].to_vec();
                         normalized.sort_unstable();
-                        c.settings.cpu_custom_cores = normalized.clone();
                     }
                     c.draft_custom_cores = normalized;
-                    open_modal = true;
-                }
-                c.save_settings_synced();
-                c.sync_cpu_ui(&ui);
-                c.apply_cpu_change_to_active_process();
-                if open_modal {
                     c.populate_cpu_modal_model(&ui);
+                    open_modal = true;
+                } else {
+                    c.draft_cpu_limit_mode = mode.to_string();
+                    c.recompute_cpu_pending();
+                    c.sync_cpu_ui(&ui);
                 }
             }
             if open_modal {
@@ -2278,10 +2394,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 let mut c = ctrl_rc.borrow_mut();
                 let max_c = c.cpu_topo.allowed_cpus.len().max(1) as i32;
-                c.settings.cpu_thread_count = val.clamp(1, max_c);
-                c.save_settings_synced();
+                c.draft_cpu_thread_count = val.clamp(1, max_c);
+                c.recompute_cpu_pending();
                 c.sync_cpu_ui(&ui);
-                c.apply_cpu_change_to_active_process();
             }
             sync_runner_ui(&ui, &ctrl_rc);
         });
@@ -2294,10 +2409,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = ui_weak.upgrade() else { return };
             {
                 let mut c = ctrl_rc.borrow_mut();
-                c.settings.cpu_prefer_physical = checked;
+                c.draft_cpu_prefer_physical = checked;
+                c.recompute_cpu_pending();
+                c.sync_cpu_ui(&ui);
+            }
+            sync_runner_ui(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_apply_cpu_changes(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut c = ctrl_rc.borrow_mut();
+                let max_c = c.cpu_topo.allowed_cpus.len().max(1) as i32;
+                let committed_mode = match c.draft_cpu_limit_mode.as_str() {
+                    "count" => "count",
+                    "custom" if c.cpu_topo.supports_custom_mask => "custom",
+                    _ => "all",
+                };
+                c.settings.cpu_limit_mode = committed_mode.to_string();
+                c.settings.cpu_thread_count = c.draft_cpu_thread_count.clamp(1, max_c);
+                c.settings.cpu_prefer_physical = c.draft_cpu_prefer_physical;
+                c.cpu_has_pending_changes = false;
                 c.save_settings_synced();
                 c.sync_cpu_ui(&ui);
                 c.apply_cpu_change_to_active_process();
+            }
+            sync_runner_ui(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_revert_cpu_changes(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut c = ctrl_rc.borrow_mut();
+                c.reset_cpu_draft_to_committed();
+                c.sync_cpu_ui(&ui);
             }
             sync_runner_ui(&ui, &ctrl_rc);
         });
@@ -2404,9 +2557,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 c.settings.cpu_limit_mode = "custom".to_string();
                 c.settings.cpu_custom_cores = normalized;
+                c.reset_cpu_draft_to_committed();
                 c.save_settings_synced();
                 c.sync_cpu_ui(&ui);
                 c.apply_cpu_change_to_active_process();
+            }
+            ui.global::<RunnerState>().set_modal_kind(0);
+            sync_runner_ui(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_cancel_cpu_modal(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut c = ctrl_rc.borrow_mut();
+                c.reset_cpu_draft_to_committed();
+                c.sync_cpu_ui(&ui);
             }
             ui.global::<RunnerState>().set_modal_kind(0);
             sync_runner_ui(&ui, &ctrl_rc);

@@ -82,6 +82,54 @@ export global AppState {
     in-out property <bool> video_show_hvc1: false;
     in-out property <bool> video_hvc1: true;
 
+    // --- Encoder Library Tuning & Params (codec-aware) ---
+    in-out property <bool> vlib_show_section: true;
+    in-out property <bool> vlib_show_sao: false;
+    in-out property <[string]> vlib_sao_labels: [
+        "Auto (Encoder Default)",
+        "Enabled (sao=1)",
+        "Limited SAO (limit-sao=1)",
+        "Disabled (sao=0)"
+    ];
+    in-out property <int> vlib_sao_idx: 0;
+    in-out property <bool> vlib_show_deblock: true;
+    in-out property <[string]> vlib_deblock_labels: ["Auto (Encoder Default)", "Disabled", "Custom Offset (Alpha : Beta)"];
+    in-out property <int> vlib_deblock_idx: 0;
+    in-out property <bool> vlib_show_deblock_offsets: false;
+    in-out property <int> vlib_deblock_alpha: 0;
+    in-out property <int> vlib_deblock_beta: 0;
+    in-out property <bool> vlib_show_av1_filters: false;
+    in-out property <[string]> vlib_toggle_labels: ["Auto (Default)", "Enabled", "Disabled"];
+    in-out property <int> vlib_cdef_idx: 0;
+    in-out property <int> vlib_restoration_idx: 0;
+    in-out property <bool> vlib_show_aq: true;
+    in-out property <[string]> vlib_aq_labels: [];
+    in-out property <int> vlib_aq_idx: 0;
+    in-out property <bool> vlib_show_aq_strength: true;
+    in-out property <string> vlib_aq_strength_placeholder: "Auto (e.g. 1.0)";
+    in-out property <string> vlib_aq_strength: "";
+    in-out property <bool> vlib_show_psy: true;
+    in-out property <bool> vlib_show_psy_rdoq: false;
+    in-out property <string> vlib_psy_rd_placeholder: "Auto (e.g. 1.0:0.15)";
+    in-out property <string> vlib_psy_rd: "";
+    in-out property <string> vlib_psy_rdoq: "";
+    in-out property <bool> vlib_show_bframes: true;
+    in-out property <int> vlib_bframes_max: 16;
+    in-out property <int> vlib_bframes: -1;
+    in-out property <bool> vlib_show_refs: true;
+    in-out property <int> vlib_refs_max: 8;
+    in-out property <int> vlib_refs: 0;
+    in-out property <bool> vlib_show_lookahead: true;
+    in-out property <int> vlib_lookahead_max: 250;
+    in-out property <int> vlib_lookahead: -1;
+    in-out property <bool> vlib_show_grain: false;
+    in-out property <int> vlib_film_grain: -1;
+    in-out property <bool> vlib_show_params: true;
+    in-out property <string> vlib_params_label: "-x264-params:";
+    in-out property <string> vlib_params_placeholder: "key=value:key=value (colon-separated)";
+    in-out property <string> vlib_codec_params: "";
+    in-out property <string> vlib_hint_text: "";
+
     // --- Intelligent Resolution & Scaling ---
     in-out property <[string]> scale_preset_labels: [
         "Source (Original — no scaling)",
@@ -277,6 +325,7 @@ export global AppState {
 
     callback video_codec_changed(int);
     callback video_rc_changed(int);
+    callback vlib_deblock_changed(int);
     callback scale_preset_changed(int);
     callback scale_w_changed(int);
     callback scale_h_changed(int);
