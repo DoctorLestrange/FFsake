@@ -565,7 +565,7 @@ impl RunnerController {
     }
 }
 
-fn sync_runner_ui(ui: &RunnerWindow, ctrl_rc: &Rc<RefCell<RunnerController>>) {
+fn sync_runner_ui(ui: &RunnerWindow, ctrl_rc: &Rc<RefCell<RunnerController>>) -> bool {
     let st = ui.global::<RunnerState>();
     let (
         jobs_rows_opt,
@@ -738,7 +738,12 @@ fn sync_runner_ui(ui: &RunnerWindow, ctrl_rc: &Rc<RefCell<RunnerController>>) {
                     } else {
                         (0.0, false, "No active job".to_string(), "0%".to_string())
                     }
-                } else if count > 0 && eng.jobs.iter().all(|j| j.status == JobStatus::Completed) {
+                } else if count > 0
+                    && eng
+                        .jobs
+                        .iter()
+                        .all(|j| matches!(j.status, JobStatus::Completed | JobStatus::Skipped))
+                {
                     (
                         1.0,
                         false,
@@ -854,7 +859,9 @@ fn sync_runner_ui(ui: &RunnerWindow, ctrl_rc: &Rc<RefCell<RunnerController>>) {
         {
             if vec_model.row_count() == jobs_rows.len() {
                 for (i, row) in jobs_rows.into_iter().enumerate() {
-                    vec_model.set_row_data(i, row);
+                    if vec_model.row_data(i).as_ref() != Some(&row) {
+                        vec_model.set_row_data(i, row);
+                    }
                 }
             } else {
                 st.set_queue_jobs(ModelRc::new(VecModel::from(jobs_rows)));
@@ -895,6 +902,7 @@ fn sync_runner_ui(ui: &RunnerWindow, ctrl_rc: &Rc<RefCell<RunnerController>>) {
             ui.invoke_scroll_console_to_bottom();
         }
     }
+    is_running
 }
 
 fn bring_window_to_front(window: &slint::Window) {
@@ -1010,6 +1018,16 @@ fn decode_utf8_streaming(pending: &mut Vec<u8>, incoming: &[u8]) -> String {
     }
 }
 
+fn truncate_utf8_tail(buf: &mut String, max_len: usize, keep_tail: usize) {
+    if buf.len() > max_len {
+        let mut drop_len = buf.len().saturating_sub(keep_tail);
+        while drop_len < buf.len() && !buf.is_char_boundary(drop_len) {
+            drop_len += 1;
+        }
+        buf.drain(..drop_len);
+    }
+}
+
 fn start_worker_thread(
     ui_weak: slint::Weak<RunnerWindow>,
     ctrl_rc: &Rc<RefCell<RunnerController>>,
@@ -1078,7 +1096,9 @@ fn start_worker_thread(
         )
     };
 
-    // Start 100ms live poll timer for smooth UI updates while worker is active
+    // Start 100ms live poll timer for smooth UI updates while worker is active.
+    // Only stop the timer when the rendered snapshot itself observed `!is_running`,
+    // preventing a TOCTOU race where the worker finishes between sync and check.
     {
         let ui_w = ui_weak.clone();
         let ctrl_w = Rc::downgrade(ctrl_rc);
@@ -1087,11 +1107,9 @@ fn start_worker_thread(
             Duration::from_millis(100),
             move || {
                 if let (Some(u), Some(cr)) = (ui_w.upgrade(), ctrl_w.upgrade()) {
-                    sync_runner_ui(&u, &cr);
-                    let still_running = cr.borrow().engine.lock().unwrap().is_running;
-                    if !still_running {
+                    let rendered_running = sync_runner_ui(&u, &cr);
+                    if !rendered_running {
                         cr.borrow().poll_timer.stop();
-                        // Apply pending IPC commands notice label becomes clickable when idle
                     }
                 }
             },
@@ -1099,6 +1117,13 @@ fn start_worker_thread(
     }
 
     std::thread::spawn(move || {
+        let wake_ui = || {
+            let ui_w = ui_weak.clone();
+            let _ = ui_w.upgrade_in_event_loop(|ui| {
+                ui.global::<RunnerState>().invoke_request_ui_sync();
+            });
+        };
+
         let job_count = {
             let eng = engine.lock().unwrap();
             eng.jobs.clone()
@@ -1153,6 +1178,7 @@ fn start_worker_thread(
                 eng.console_revision += 1;
                 snap
             };
+            wake_ui();
 
             let pass_count = job_snapshot.passes.len();
             let final_pass = job_snapshot.passes.last();
@@ -1180,6 +1206,8 @@ fn start_worker_thread(
                     eng.console.push_line(msg);
                     eng.console_revision += 1;
                 }
+                drop(eng);
+                wake_ui();
                 continue;
             }
 
@@ -1408,10 +1436,7 @@ fn start_worker_thread(
                                                 }
                                             }
                                         }
-                                        if status_acc.len() > 2048 {
-                                            let keep = status_acc.len() - 512;
-                                            status_acc.drain(..keep);
-                                        }
+                                        truncate_utf8_tail(&mut status_acc, 2048, 512);
                                     }
                                 }
                             }
@@ -1494,6 +1519,7 @@ fn start_worker_thread(
                     eng.console_revision += 1;
                 }
             }
+            wake_ui();
 
             if cancelled {
                 break;
@@ -1571,9 +1597,7 @@ fn start_worker_thread(
             eng.console_revision += 1;
         }
 
-        let _ = ui_weak.upgrade_in_event_loop(|_ui| {
-            // Final sync happens cleanly in poll_timer next tick or immediately via event loop wake
-        });
+        wake_ui();
     });
 }
 
@@ -1889,6 +1913,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // --- UI Callbacks ---
     let st = ui.global::<RunnerState>();
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_request_ui_sync(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let rendered_running = sync_runner_ui(&ui, &ctrl_rc);
+            if !rendered_running {
+                ctrl_rc.borrow().poll_timer.stop();
+            }
+        });
+    }
 
     {
         let ui_weak = ui.as_weak();
@@ -2631,4 +2667,303 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     ui.run()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::platform::software_renderer::{
+        MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
+    };
+    use slint::platform::{set_platform, Platform, WindowAdapter};
+
+    struct DummyPlatform {
+        win: Rc<MinimalSoftwareWindow>,
+    }
+    impl Platform for DummyPlatform {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(self.win.clone())
+        }
+    }
+
+    #[test]
+    fn test_queue_last_job_updates_visually_and_in_model() {
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        win.set_size(slint::PhysicalSize::new(1120, 760));
+        let _ = set_platform(Box::new(DummyPlatform { win: win.clone() }));
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("ffsake_runner_ui_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        let ui = RunnerWindow::new().unwrap();
+        let persistence = PersistenceManager::new(Some(tmp_dir.clone()));
+        let ctrl = Rc::new(RefCell::new(RunnerController::new(persistence)));
+
+        let raw = "ffmpeg -y -i a.mp4 a_out.mp4\nffmpeg -y -i b.mp4 b_out.mp4\nffmpeg -y -i c.mp4 c_out.mp4";
+        ui.global::<RunnerState>().set_commands_text(raw.into());
+        ctrl.borrow().parse_command_box_into_queue(&ui, true);
+        sync_runner_ui(&ui, &ctrl);
+
+        let mut buf_pending = vec![PremultipliedRgbaColor::default(); 1120 * 760];
+        win.draw_if_needed(|r| {
+            r.render(&mut buf_pending, 1120);
+        });
+
+        let st = ui.global::<RunnerState>();
+        assert_eq!(st.get_queue_jobs().row_count(), 3);
+        assert_eq!(
+            st.get_queue_jobs()
+                .row_data(2)
+                .unwrap()
+                .status_text
+                .as_str(),
+            "Pending"
+        );
+
+        // Simulate exact worker lifecycle through job 0, job 1, job 2, and finalization
+        {
+            let engine = ctrl.borrow().engine.clone();
+            let mut eng = engine.lock().unwrap();
+            eng.is_running = true;
+            eng.jobs_revision += 1;
+            eng.current_job_idx = Some(0);
+            eng.jobs[0].status = JobStatus::Running;
+            eng.jobs_revision += 1;
+        }
+        sync_runner_ui(&ui, &ctrl);
+        let mut tmp = vec![PremultipliedRgbaColor::default(); 1120 * 760];
+        win.draw_if_needed(|r| {
+            r.render(&mut tmp, 1120);
+        });
+
+        {
+            let engine = ctrl.borrow().engine.clone();
+            let mut eng = engine.lock().unwrap();
+            eng.jobs[0].status = JobStatus::Completed;
+            eng.jobs[0].progress = 1.0;
+            eng.current_job_idx = Some(1);
+            eng.jobs[1].status = JobStatus::Completed;
+            eng.jobs[1].progress = 1.0;
+            eng.current_job_idx = Some(2);
+            eng.jobs[2].status = JobStatus::Running;
+            eng.jobs_revision += 1;
+        }
+        sync_runner_ui(&ui, &ctrl);
+        win.draw_if_needed(|r| {
+            r.render(&mut tmp, 1120);
+        });
+
+        // Complete last job + finalize
+        {
+            let engine = ctrl.borrow().engine.clone();
+            let mut eng = engine.lock().unwrap();
+            eng.jobs[2].status = JobStatus::Completed;
+            eng.jobs[2].progress = 1.0;
+            eng.is_running = false;
+            eng.current_job_idx = None;
+            eng.overall_badge = (3, "Done".to_string());
+            eng.jobs_revision += 1;
+            eng.console
+                .push_line("=== Finished cleanly (3 done, 0 skipped) ===");
+            eng.console_revision += 1;
+        }
+        sync_runner_ui(&ui, &ctrl);
+
+        for i in 0..3 {
+            let row = st.get_queue_jobs().row_data(i).unwrap();
+            assert_eq!(row.status_text.as_str(), "Done", "row {i} text");
+            assert_eq!(row.status_code, 3, "row {i} code");
+            assert_eq!(row.progress_text.as_str(), "100%", "row {i} pct");
+            assert!(!row.is_current, "row {i} is_current");
+        }
+
+        let mut buf_done = vec![PremultipliedRgbaColor::default(); 1120 * 760];
+        win.draw_if_needed(|r| {
+            r.render(&mut buf_done, 1120);
+        });
+
+        // Check full queue area (y=120..400, x=550..1120) per row band AND compare single-row pixels
+        let mut green_bands = Vec::new();
+        for y in (120..400).step_by(10) {
+            let mut row_g = 0;
+            let mut row_diff = 0;
+            for yy in y..(y + 10) {
+                for x in 550..1120 {
+                    let p1 = buf_pending[yy * 1120 + x];
+                    let p2 = buf_done[yy * 1120 + x];
+                    if (p1.red, p1.green, p1.blue) != (p2.red, p2.green, p2.blue) {
+                        row_diff += 1;
+                    }
+                    if p2.green > p2.red.saturating_add(30) && p2.green > p2.blue.saturating_add(20)
+                    {
+                        row_g += 1;
+                    }
+                }
+            }
+            if row_g > 0 || row_diff > 0 {
+                green_bands.push((y, row_g, row_diff));
+            }
+        }
+        println!("FULL QUEUE AREA BANDS:");
+        for (y, g, d) in &green_bands {
+            println!("  y={y:3}..{:3}: green={g:4} diff={d:4}", y + 10);
+        }
+        assert!(green_bands.iter().any(|(_, g, _)| *g > 50));
+
+        // Now check specifically row 2 (when rendered with banner visible vs hidden)
+        let r2 = st.get_queue_jobs().row_data(2).unwrap();
+        println!("ROW 2 MODEL: {r2:?}");
+        // Find actual row y by checking border/background changes across x=600..1110
+        let mut y_done_badges = 0;
+        let mut in_badge = false;
+        for y in 120..400 {
+            let mut g = 0;
+            for x in 900..1100 {
+                let p = buf_done[y * 1120 + x];
+                if p.green > p.red.saturating_add(30) && p.green > p.blue.saturating_add(20) {
+                    g += 1;
+                }
+            }
+            if g >= 10 && !in_badge {
+                in_badge = true;
+                y_done_badges += 1;
+                println!("Badge #{y_done_badges} starts at y={y}");
+            } else if g == 0 {
+                in_badge = false;
+            }
+        }
+        println!("Total distinct green badges in x=900..1100: {y_done_badges}");
+        // Also test what happens with full ModelRc replacement
+        let mut cloned = Vec::new();
+        for i in 0..st.get_queue_jobs().row_count() {
+            cloned.push(st.get_queue_jobs().row_data(i).unwrap());
+        }
+        st.set_queue_jobs(ModelRc::new(VecModel::from(cloned)));
+        let mut buf_replaced = vec![PremultipliedRgbaColor::default(); 1120 * 760];
+        win.draw_if_needed(|r| {
+            r.render(&mut buf_replaced, 1120);
+        });
+        let mut r_badges = 0;
+        let mut in_b = false;
+        for y in 120..400 {
+            let mut g = 0;
+            for x in 900..1100 {
+                let p = buf_replaced[y * 1120 + x];
+                if p.green > p.red.saturating_add(30) && p.green > p.blue.saturating_add(20) {
+                    g += 1;
+                }
+            }
+            if g >= 10 && !in_b {
+                in_b = true;
+                r_badges += 1;
+                println!("After replace Badge #{r_badges} starts at y={y}");
+            } else if g == 0 {
+                in_b = false;
+            }
+        }
+        let mut diff_after_replace = 0;
+        for y in 120..400 {
+            for x in 550..1120 {
+                let p1 = buf_done[y * 1120 + x];
+                let p2 = buf_replaced[y * 1120 + x];
+                if (p1.red, p1.green, p1.blue) != (p2.red, p2.green, p2.blue) {
+                    diff_after_replace += 1;
+                }
+            }
+        }
+        println!("diff_after_replace={diff_after_replace}, r_badges={r_badges}");
+        assert_eq!(
+            y_done_badges, 3,
+            "expected all 3 rows to render green Done badges"
+        );
+        assert_eq!(
+            r_badges, 3,
+            "expected 3 green badges after full ModelRc replace"
+        );
+        assert_eq!(
+            diff_after_replace, 0,
+            "in-place VecModel update must match full ModelRc replace pixel-for-pixel"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        // Part 2: verify sync_runner_ui returns the snapshot's is_running flag so poll_timer
+        // cannot stop prematurely when the worker finishes between sync and timer check.
+        let tmp_dir2 =
+            std::env::temp_dir().join(format!("ffsake_runner_sync_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir2);
+        let ui2 = RunnerWindow::new().unwrap();
+        let ctrl2 = Rc::new(RefCell::new(RunnerController::new(
+            PersistenceManager::new(Some(tmp_dir2.clone())),
+        )));
+        let raw2 = "ffmpeg -y -i a.mp4 a_out.mp4\nffmpeg -y -i b.mp4 b_out.mp4";
+        ui2.global::<RunnerState>().set_commands_text(raw2.into());
+        ctrl2.borrow().parse_command_box_into_queue(&ui2, true);
+
+        {
+            let engine = ctrl2.borrow().engine.clone();
+            let mut eng = engine.lock().unwrap();
+            eng.is_running = true;
+            eng.current_job_idx = Some(0);
+            eng.jobs[0].status = JobStatus::Completed;
+            eng.jobs[0].progress = 1.0;
+            eng.jobs[1].status = JobStatus::Pending;
+            eng.jobs_revision += 1;
+        }
+        assert!(
+            sync_runner_ui(&ui2, &ctrl2),
+            "sync_runner_ui must return true when snapshot showed is_running=true"
+        );
+        assert_eq!(
+            ui2.global::<RunnerState>()
+                .get_queue_jobs()
+                .row_data(1)
+                .unwrap()
+                .status_text
+                .as_str(),
+            "Pending"
+        );
+
+        // Worker finishes right after sync_runner_ui returned (before poll timer check).
+        {
+            let engine = ctrl2.borrow().engine.clone();
+            let mut eng = engine.lock().unwrap();
+            eng.jobs[1].status = JobStatus::Completed;
+            eng.jobs[1].progress = 1.0;
+            eng.is_running = false;
+            eng.current_job_idx = None;
+            eng.overall_badge = (3, "Done".to_string());
+            eng.jobs_revision += 1;
+        }
+
+        // Because the previous snapshot returned true, poll_timer stays alive and runs one more sync.
+        assert!(
+            !sync_runner_ui(&ui2, &ctrl2),
+            "final sync_runner_ui must return false once finalized state is rendered"
+        );
+        let last_row = ui2
+            .global::<RunnerState>()
+            .get_queue_jobs()
+            .row_data(1)
+            .unwrap();
+        assert_eq!(last_row.status_text.as_str(), "Done");
+        assert_eq!(last_row.status_code, 3);
+        assert_eq!(last_row.progress_text.as_str(), "100%");
+        assert!(!last_row.is_current);
+        assert_eq!(
+            ui2.global::<RunnerState>().get_status_badge_text().as_str(),
+            "Done"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir2);
+    }
+
+    #[test]
+    fn test_truncate_utf8_tail_multibyte_safe() {
+        let mut s = "é".repeat(1200); // 2400 bytes, every char boundary is even
+        truncate_utf8_tail(&mut s, 2048, 511); // odd keep_tail forces mid-codepoint drop_len
+        assert!(s.len() <= 511);
+        assert!(s.chars().all(|c| c == 'é'));
+    }
 }

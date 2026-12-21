@@ -2,6 +2,13 @@
 
 All notable changes to **FFsake** will be documented in this file.
 
+## [0.4.2] - 2026-12-21
+
+### Fixed
+- **Last Queue Job Stuck on `Pending` After Completion (`FFsake Runner`)**: Fixed a TOCTOU race where the UI poll timer stopped right after the worker finished between `sync_runner_ui` returning and checking `engine.is_running`, leaving the final job stuck on `Pending` because the worker's `upgrade_in_event_loop` wakeup was a no-op. `sync_runner_ui` now returns the `is_running` flag from the exact same lock snapshot it rendered, and the worker dispatches immediate `RunnerState.request_ui_sync()` wakeups on job start, skip, completion, failure, cancellation, and finalization.
+- **Completed/Skipped Status Banner & Row Diffing (`FFsake Runner`)**: Treated queues where every job is `Completed` or `Skipped` as finished (`All files finished` / `100%`) in the current-file bar and skipped redundant `VecModel::set_row_data` updates for unchanged rows.
+- **UTF-8 Boundary Safety in Stderr Stats Buffer (`FFsake Runner`)**: Replaced raw byte-offset `status_acc.drain(..keep)` with char-boundary-safe `truncate_utf8_tail` to prevent potential reader-thread panics (and mutex poisoning) when FFmpeg emits non-ASCII filenames or metadata.
+
 ## [0.4.1] - 2026-12-16
 
 ### Fixed

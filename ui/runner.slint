@@ -116,6 +116,7 @@ export global RunnerState {
     callback apply_cpu_preset(string);
     callback save_cpu_modal();
     callback cancel_cpu_modal();
+    callback request_ui_sync();
 }
 
 component ProgressBarTrack inherits Rectangle {
@@ -193,7 +194,7 @@ export component RunnerWindow inherits Window {
                         color: Theme.text_primary;
                     }
                     Text {
-                        text: "Detached FFmpeg Executor · Single-Instance · v0.4.1";
+                        text: "Detached FFmpeg Executor · Single-Instance · v0.4.2";
                         font-size: 10.5px;
                         color: Theme.text_muted;
                     }
