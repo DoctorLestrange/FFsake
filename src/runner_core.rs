@@ -87,6 +87,7 @@ impl JobStatus {
 
 #[derive(Debug, Clone)]
 pub struct EncodeJob {
+    pub id: u64,
     pub index: usize,
     pub title: String,
     pub primary_input: String,
@@ -707,8 +708,10 @@ pub fn parse_commands(raw: &str) -> Result<Vec<EncodeJob>, String> {
             .unwrap_or(display_src)
             .to_string();
 
+        let next_idx = jobs.len();
         jobs.push(EncodeJob {
-            index: jobs.len(),
+            id: 0,
+            index: next_idx,
             title,
             primary_input,
             output_path,

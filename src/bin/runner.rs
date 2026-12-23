@@ -141,8 +141,28 @@ struct EngineShared {
     banner: Option<(i32, String)>, // 0=info, 1=warn, 2=err
     overall_badge: (i32, String),  // 0=idle, 1=running, 2=paused, 3=done, 4=err
     run_id: u64,
+    next_job_id: u64,
+    queue_customized: bool,
     #[cfg(target_os = "macos")]
     mac_governor: Option<MacCpuGovernor>,
+}
+
+fn normalized_output_key(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("NUL")
+        || trimmed == "/dev/null"
+        || trimmed == "-"
+    {
+        return None;
+    }
+    let abs = std::path::absolute(trimmed).unwrap_or_else(|_| PathBuf::from(trimmed));
+    let s = abs.to_string_lossy();
+    if cfg!(windows) {
+        Some(s.replace('/', "\\").to_ascii_lowercase())
+    } else {
+        Some(s.into_owned())
+    }
 }
 
 impl EngineShared {
@@ -165,9 +185,160 @@ impl EngineShared {
             banner: None,
             overall_badge: (0, "Idle".to_string()),
             run_id: 0,
+            next_job_id: 1,
+            queue_customized: false,
             #[cfg(target_os = "macos")]
             mac_governor: None,
         }
+    }
+
+    fn alloc_job_id(&mut self) -> u64 {
+        let id = self.next_job_id;
+        // Keep IDs positive and safely within signed 32-bit range for Slint row callbacks.
+        self.next_job_id = if id >= (i32::MAX as u64) - 1 {
+            1
+        } else {
+            id + 1
+        };
+        id
+    }
+
+    fn is_job_editable(&self, pos: usize) -> bool {
+        let Some(j) = self.jobs.get(pos) else {
+            return false;
+        };
+        if j.status != JobStatus::Pending {
+            return false;
+        }
+        !self.is_running || self.current_job_idx.is_none_or(|cur| pos > cur)
+    }
+
+    fn reindex_and_refresh_badge(&mut self) {
+        for (i, j) in self.jobs.iter_mut().enumerate() {
+            j.index = i;
+        }
+        let total = self.jobs.len();
+        if self.is_running {
+            if let Some(cidx) = self.current_job_idx {
+                if self.is_paused {
+                    self.overall_badge = (2, format!("Paused · {}/{total}", cidx + 1));
+                } else {
+                    self.overall_badge = (1, format!("Running · {}/{total}", cidx + 1));
+                }
+            }
+        } else if total == 0 {
+            self.overall_badge = (0, "Idle".to_string());
+        } else if self.jobs.iter().any(|j| j.status == JobStatus::Pending)
+            && self.overall_badge.0 != 1
+        {
+            self.overall_badge = (0, "Ready".to_string());
+        }
+        self.jobs_revision += 1;
+    }
+
+    fn replace_jobs(&mut self, mut jobs: Vec<EncodeJob>) {
+        for j in &mut jobs {
+            j.id = self.alloc_job_id();
+        }
+        self.jobs = jobs;
+        self.queue_customized = false;
+        self.reindex_and_refresh_badge();
+    }
+
+    fn append_jobs(&mut self, mut incoming: Vec<EncodeJob>) -> Vec<(u64, EncodeJob)> {
+        let mut added = Vec::with_capacity(incoming.len());
+        for mut j in incoming.drain(..) {
+            j.id = self.alloc_job_id();
+            j.status = JobStatus::Pending;
+            j.progress = 0.0;
+            j.note.clear();
+            let id = j.id;
+            added.push((id, j.clone()));
+            self.jobs.push(j);
+        }
+        if !added.is_empty() {
+            self.queue_customized = true;
+            let titles: Vec<&str> = added.iter().map(|(_, j)| j.title.as_str()).collect();
+            let summary = if titles.len() <= 3 {
+                titles.join(", ")
+            } else {
+                format!(
+                    "{}, ... (+{} more)",
+                    titles[..2].join(", "),
+                    titles.len() - 2
+                )
+            };
+            self.console
+                .push_line(format!("[Queue] Added {} job(s): {summary}", added.len()));
+            self.console_revision += 1;
+            self.reindex_and_refresh_badge();
+        }
+        added
+    }
+
+    fn move_pending_job(&mut self, job_id: u64, delta: i32) -> Result<bool, &'static str> {
+        let Some(pos) = self.jobs.iter().position(|j| j.id == job_id) else {
+            return Err("Job is no longer in the queue.");
+        };
+        if !self.is_job_editable(pos) {
+            return Err("Cannot reorder a job that has already started.");
+        }
+        let target_opt = if delta < 0 {
+            pos.checked_sub(1)
+        } else if delta > 0 {
+            let next = pos + 1;
+            (next < self.jobs.len()).then_some(next)
+        } else {
+            None
+        };
+        let Some(target) = target_opt else {
+            return Ok(false);
+        };
+        if !self.is_job_editable(target) {
+            return Err("Cannot move a pending job past an active or completed job.");
+        }
+        self.jobs.swap(pos, target);
+        self.queue_customized = true;
+        self.reindex_and_refresh_badge();
+        Ok(true)
+    }
+
+    fn remove_pending_job(&mut self, job_id: u64) -> Result<String, &'static str> {
+        let Some(pos) = self.jobs.iter().position(|j| j.id == job_id) else {
+            return Err("Job is no longer in the queue.");
+        };
+        if !self.is_job_editable(pos) {
+            return Err("Cannot remove a job that has already started.");
+        }
+        let removed = self.jobs.remove(pos);
+        self.queue_customized = true;
+        self.console
+            .push_line(format!("[Queue] Removed pending job: {}", removed.title));
+        self.console_revision += 1;
+        self.reindex_and_refresh_badge();
+        Ok(removed.title)
+    }
+
+    fn find_duplicate_output(&self, incoming: &[EncodeJob]) -> Option<String> {
+        let mut seen: std::collections::HashSet<String> = self
+            .jobs
+            .iter()
+            .filter(|j| {
+                matches!(
+                    j.status,
+                    JobStatus::Pending | JobStatus::Running | JobStatus::Paused
+                )
+            })
+            .filter_map(|j| normalized_output_key(&j.output_path))
+            .collect();
+        for j in incoming {
+            if let Some(key) = normalized_output_key(&j.output_path) {
+                if !seen.insert(key) {
+                    return Some(j.title.clone());
+                }
+            }
+        }
+        None
     }
 
     fn effective_elapsed(&self) -> Duration {
@@ -529,6 +700,7 @@ impl RunnerController {
         }
         if raw.trim().is_empty() {
             eng.jobs.clear();
+            eng.queue_customized = false;
             eng.jobs_revision += 1;
             eng.overall_badge = (0, "Idle".to_string());
             if show_error_banner {
@@ -540,8 +712,7 @@ impl RunnerController {
         }
         match parse_commands(&raw) {
             Ok(jobs) => {
-                eng.jobs = jobs;
-                eng.jobs_revision += 1;
+                eng.replace_jobs(jobs);
                 eng.overall_badge = (0, "Ready".to_string());
                 if show_error_banner {
                     eng.banner = None;
@@ -549,6 +720,7 @@ impl RunnerController {
             }
             Err(e) => {
                 eng.jobs.clear();
+                eng.queue_customized = false;
                 eng.jobs_revision += 1;
                 eng.overall_badge = (4, "Parse Error".to_string());
                 if show_error_banner {
@@ -627,11 +799,19 @@ fn sync_runner_ui(ui: &RunnerWindow, ctrl_rc: &Rc<RefCell<RunnerController>>) ->
                 .iter()
                 .filter(|j| j.status == JobStatus::Failed)
                 .count();
+            let pending_cnt = eng
+                .jobs
+                .iter()
+                .filter(|j| j.status == JobStatus::Pending)
+                .count();
 
             let jobs_rows_opt = if eng.jobs_revision != last_jobs_rev {
                 let mut rows = Vec::with_capacity(count);
-                for j in &eng.jobs {
-                    let is_cur = eng.current_job_idx == Some(j.index);
+                for (pos, j) in eng.jobs.iter().enumerate() {
+                    let is_cur = eng.current_job_idx == Some(pos);
+                    let editable = eng.is_job_editable(pos);
+                    let can_up = editable && pos > 0 && eng.is_job_editable(pos - 1);
+                    let can_down = editable && pos + 1 < count && eng.is_job_editable(pos + 1);
                     let pass_tag = if j.is_two_pass() {
                         if is_cur && eng.is_running {
                             format!("2-pass ({}/{})", eng.current_pass_idx + 1, j.passes.len())
@@ -660,13 +840,17 @@ fn sync_runner_ui(ui: &RunnerWindow, ctrl_rc: &Rc<RefCell<RunnerController>>) ->
                         "--".to_string()
                     };
                     rows.push(RunnerJobRow {
-                        index_text: format!("#{}", j.index + 1).into(),
+                        job_id: j.id as i32,
+                        index_text: format!("#{}", pos + 1).into(),
                         title: j.title.clone().into(),
                         subtitle: subtitle.into(),
                         status_text: j.status.label().into(),
                         status_code: j.status.code(),
                         progress_text: pct.into(),
                         is_current: is_cur,
+                        can_move_up: can_up,
+                        can_move_down: can_down,
+                        can_remove: editable,
                     });
                 }
                 Some(rows)
@@ -681,14 +865,21 @@ fn sync_runner_ui(ui: &RunnerWindow, ctrl_rc: &Rc<RefCell<RunnerController>>) ->
                 .sum();
             let q_sum = if count == 0 {
                 "0 jobs".to_string()
-            } else if total_known_dur > 0.0 {
-                format!(
-                    "{count} {} · {}",
-                    if count == 1 { "job" } else { "jobs" },
-                    format_eta_clock(total_known_dur)
-                )
             } else {
-                format!("{count} {}", if count == 1 { "job" } else { "jobs" })
+                let jobs_lbl = if count == 1 { "job" } else { "jobs" };
+                let pending_part = if pending_cnt > 0 && pending_cnt < count {
+                    format!(" · {pending_cnt} pending")
+                } else {
+                    String::new()
+                };
+                if total_known_dur > 0.0 {
+                    format!(
+                        "{count} {jobs_lbl}{pending_part} · {}",
+                        format_eta_clock(total_known_dur)
+                    )
+                } else {
+                    format!("{count} {jobs_lbl}{pending_part}")
+                }
             };
 
             let (cur_prog, cur_indet, cur_label, cur_metrics) =
@@ -1028,6 +1219,130 @@ fn truncate_utf8_tail(buf: &mut String, max_len: usize, keep_tail: usize) {
     }
 }
 
+fn validate_add_modal_text(raw: &str, eng: &EngineShared) -> (bool, String, String, String) {
+    if raw.trim().is_empty() {
+        return (
+            false,
+            "Paste FFmpeg command(s) above.".to_string(),
+            String::new(),
+            String::new(),
+        );
+    }
+    match parse_commands(raw) {
+        Ok(jobs) => {
+            let count = jobs.len();
+            let two_pass = jobs.iter().filter(|j| j.is_two_pass()).count();
+            let status = if two_pass > 0 {
+                format!(
+                    "Valid · {count} {} ({two_pass} 2-pass)",
+                    if count == 1 { "job" } else { "jobs" }
+                )
+            } else {
+                format!(
+                    "Valid · {count} {} ready",
+                    if count == 1 { "job" } else { "jobs" }
+                )
+            };
+            let warn = eng
+                .find_duplicate_output(&jobs)
+                .map(|t| format!("Note: Output '{t}' already appears in the active/pending queue."))
+                .unwrap_or_default();
+            (true, status, String::new(), warn)
+        }
+        Err(e) => (false, "Invalid command".to_string(), e, String::new()),
+    }
+}
+
+fn update_add_modal_validation(ui: &RunnerWindow, ctrl_rc: &Rc<RefCell<RunnerController>>) {
+    let st = ui.global::<RunnerState>();
+    let raw = st.get_add_modal_text().to_string();
+    let engine = ctrl_rc.borrow().engine.clone();
+    let (valid, status, err, warn) = {
+        let eng = engine.lock().unwrap();
+        validate_add_modal_text(&raw, &eng)
+    };
+    st.set_add_modal_valid(valid);
+    st.set_add_modal_status(status.into());
+    st.set_add_modal_error(err.into());
+    st.set_add_modal_warning(warn.into());
+}
+
+fn spawn_duration_probe_for_jobs(
+    engine: Arc<Mutex<EngineShared>>,
+    jobs: Vec<(u64, EncodeJob)>,
+    ffprobe_exe: String,
+    cancel_flag: Option<Arc<AtomicBool>>,
+    ui_weak: slint::Weak<RunnerWindow>,
+) {
+    if jobs.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for (job_id, job) in jobs {
+            if cancel_flag
+                .as_ref()
+                .is_some_and(|f| f.load(Ordering::SeqCst))
+            {
+                break;
+            }
+            if let Some(dur) = probe_job_duration(&job, &ffprobe_exe, cancel_flag.as_deref()) {
+                let mut eng = engine.lock().unwrap();
+                if let Some(target) = eng
+                    .jobs
+                    .iter_mut()
+                    .find(|j| j.id == job_id && j.expected_duration_sec.is_none())
+                {
+                    target.expected_duration_sec = Some(dur);
+                    eng.jobs_revision += 1;
+                    drop(eng);
+                    let ui_w = ui_weak.clone();
+                    let _ = ui_w.upgrade_in_event_loop(|ui| {
+                        ui.global::<RunnerState>().invoke_request_ui_sync();
+                    });
+                }
+            }
+        }
+    });
+}
+
+fn append_commands_to_queue(
+    ui: &RunnerWindow,
+    ctrl_rc: &Rc<RefCell<RunnerController>>,
+    raw: &str,
+) -> Result<usize, String> {
+    let parsed = parse_commands(raw)?;
+    let count = parsed.len();
+    let (engine, ffprobe_exe, cancel_opt) = {
+        let c = ctrl_rc.borrow();
+        let is_running = c.engine.lock().unwrap().is_running;
+        (
+            c.engine.clone(),
+            c.settings.ffprobe_path.clone(),
+            is_running.then(|| c.cancel_flag.clone()),
+        )
+    };
+    let added = {
+        let mut eng = engine.lock().unwrap();
+        let added = eng.append_jobs(parsed);
+        let msg = if eng.is_running {
+            format!(
+                "Added {count} {} to the active queue.",
+                if count == 1 { "job" } else { "jobs" }
+            )
+        } else {
+            format!(
+                "Added {count} {} to the queue.",
+                if count == 1 { "job" } else { "jobs" }
+            )
+        };
+        eng.banner = Some((0, msg));
+        added
+    };
+    spawn_duration_probe_for_jobs(engine, added, ffprobe_exe, cancel_opt, ui.as_weak());
+    sync_runner_ui(ui, ctrl_rc);
+    Ok(count)
+}
+
 fn start_worker_thread(
     ui_weak: slint::Weak<RunnerWindow>,
     ctrl_rc: &Rc<RefCell<RunnerController>>,
@@ -1069,15 +1384,31 @@ fn start_worker_thread(
             eng.current_snapshot = ProgressSnapshot::default();
             eng.banner = None;
             eng.overall_badge = (1, "Preparing...".to_string());
-            for j in &mut eng.jobs {
-                j.status = JobStatus::Pending;
-                j.progress = 0.0;
-                j.note.clear();
+            let has_pending = eng.jobs.iter().any(|j| j.status == JobStatus::Pending);
+            let has_finished = eng.jobs.iter().any(|j| j.status != JobStatus::Pending);
+            let resuming_partial = eng.queue_customized && has_pending && has_finished;
+            if !resuming_partial {
+                for j in &mut eng.jobs {
+                    j.status = JobStatus::Pending;
+                    j.progress = 0.0;
+                    j.note.clear();
+                }
             }
             eng.jobs_revision += 1;
-            let job_len = eng.jobs.len();
-            eng.console
-                .push_line(format!("=== FFsake Runner started {job_len} job(s) ==="));
+            let pending_len = eng
+                .jobs
+                .iter()
+                .filter(|j| j.status == JobStatus::Pending)
+                .count();
+            if resuming_partial {
+                eng.console.push_line(format!(
+                    "=== FFsake Runner resumed queue ({pending_len} pending job(s)) ==="
+                ));
+            } else {
+                eng.console.push_line(format!(
+                    "=== FFsake Runner started {pending_len} job(s) ==="
+                ));
+            }
             eng.console
                 .push_line(format!("[CPU] Policy: {policy_summary}"));
             eng.console_revision += 1;
@@ -1124,20 +1455,24 @@ fn start_worker_thread(
             });
         };
 
-        let job_count = {
+        let initial_jobs_to_probe: Vec<(u64, EncodeJob)> = {
             let eng = engine.lock().unwrap();
-            eng.jobs.clone()
+            eng.jobs
+                .iter()
+                .filter(|j| j.status == JobStatus::Pending && j.expected_duration_sec.is_none())
+                .map(|j| (j.id, j.clone()))
+                .collect()
         };
 
-        // Probe input durations upfront so both current & total progress bars are accurate.
-        for job in &job_count {
+        // Probe pending input durations upfront (matching by stable job ID so live reorder/remove stays safe).
+        for (probe_id, job) in &initial_jobs_to_probe {
             if cancel_flag.load(Ordering::SeqCst) {
                 break;
             }
             if let Some(dur) = probe_job_duration(job, &ffprobe_exe, Some(&cancel_flag)) {
                 let mut eng = engine.lock().unwrap();
                 if eng.run_id == run_id {
-                    if let Some(target) = eng.jobs.get_mut(job.index) {
+                    if let Some(target) = eng.jobs.iter_mut().find(|j| j.id == *probe_id) {
                         target.expected_duration_sec = Some(dur);
                         eng.jobs_revision += 1;
                     }
@@ -1145,19 +1480,82 @@ fn start_worker_thread(
             }
         }
 
-        let total_jobs = job_count.len();
-        for idx in 0..total_jobs {
+        // Dynamic queue loop: picks the first Pending job under the lock on each iteration so
+        // jobs appended, reordered, or removed while encoding are handled seamlessly.
+        let mut finalized_atomically = false;
+        loop {
             if cancel_flag.load(Ordering::SeqCst) {
                 break;
             }
             skip_flag.store(false, Ordering::SeqCst);
 
-            let job_snapshot = {
+            let next_job = {
                 let mut eng = engine.lock().unwrap();
+                let Some(idx) = eng.jobs.iter().position(|j| j.status == JobStatus::Pending) else {
+                    // Atomically finalize while holding the lock so a concurrent `+ Add...`
+                    // cannot land between "queue empty" and `is_running = false`.
+                    eng.is_running = false;
+                    eng.is_paused = false;
+                    eng.active_pid = None;
+                    eng.current_job_idx = None;
+                    eng.jobs_revision += 1;
+                    if let Some(ps) = eng.pause_started_at.take() {
+                        eng.paused_accumulated += ps.elapsed();
+                    }
+                    let done_cnt = eng
+                        .jobs
+                        .iter()
+                        .filter(|j| j.status == JobStatus::Completed)
+                        .count();
+                    let skip_cnt = eng
+                        .jobs
+                        .iter()
+                        .filter(|j| j.status == JobStatus::Skipped)
+                        .count();
+                    let fail_cnt = eng
+                        .jobs
+                        .iter()
+                        .filter(|j| j.status == JobStatus::Failed)
+                        .count();
+                    if fail_cnt > 0 {
+                        eng.overall_badge = (4, format!("Finished ({fail_cnt} failed)"));
+                        eng.banner = Some((
+                            2,
+                            format!(
+                                "Completed with {fail_cnt} failure(s): {done_cnt} done, {skip_cnt} skipped."
+                            ),
+                        ));
+                        eng.console.push_line(format!(
+                            "=== Finished: {done_cnt} done, {skip_cnt} skipped, {fail_cnt} failed ==="
+                        ));
+                    } else {
+                        eng.overall_badge = (3, "Done".to_string());
+                        eng.banner = Some((
+                            0,
+                            format!(
+                                "Queue finished cleanly ({done_cnt} done{}).",
+                                if skip_cnt > 0 {
+                                    format!(", {skip_cnt} skipped")
+                                } else {
+                                    String::new()
+                                }
+                            ),
+                        ));
+                        eng.console.push_line(format!(
+                            "=== Finished cleanly ({done_cnt} done, {skip_cnt} skipped) ==="
+                        ));
+                    }
+                    eng.console_revision += 1;
+                    finalized_atomically = true;
+                    break;
+                };
+
+                let total_jobs = eng.jobs.len();
                 eng.current_job_idx = Some(idx);
                 eng.current_pass_idx = 0;
                 eng.current_snapshot = ProgressSnapshot::default();
-                eng.overall_badge = (1, format!("Running · {}/{}", idx + 1, total_jobs));
+                eng.overall_badge = (1, format!("Running · {}/{total_jobs}", idx + 1));
+                let job_id = eng.jobs[idx].id;
                 if let Some(j) = eng.jobs.get_mut(idx) {
                     j.status = JobStatus::Running;
                     j.progress = 0.0;
@@ -1170,14 +1568,14 @@ fn start_worker_thread(
                 eng.jobs_revision += 1;
                 let snap = eng.jobs[idx].clone();
                 eng.console.push_line(format!(
-                    "\n--- [Job {}/{}] {} ---",
+                    "\n--- [Job {}/{total_jobs}] {} ---",
                     idx + 1,
-                    total_jobs,
                     snap.title
                 ));
                 eng.console_revision += 1;
-                snap
+                (idx, job_id, total_jobs, snap)
             };
+            let (idx, job_id, total_jobs, job_snapshot) = next_job;
             wake_ui();
 
             let pass_count = job_snapshot.passes.len();
@@ -1359,6 +1757,7 @@ fn start_worker_thread(
                                             if let Some(dur) = eng
                                                 .jobs
                                                 .get(idx)
+                                                .filter(|j| j.id == job_id)
                                                 .and_then(|j| j.expected_duration_sec)
                                             {
                                                 if let Some(t) = eng.current_snapshot.out_time_sec {
@@ -1366,7 +1765,11 @@ fn start_worker_thread(
                                                         (t / dur).clamp(0.0, 1.0) as f32;
                                                     let overall_frac = (p_idx as f32 + pass_frac)
                                                         / pass_count as f32;
-                                                    if let Some(j) = eng.jobs.get_mut(idx) {
+                                                    if let Some(j) = eng
+                                                        .jobs
+                                                        .get_mut(idx)
+                                                        .filter(|j| j.id == job_id)
+                                                    {
                                                         let prev_pct =
                                                             (j.progress * 100.0).floor() as i32;
                                                         let new_pct =
@@ -1416,6 +1819,7 @@ fn start_worker_thread(
                                             if let Some(dur) = eng
                                                 .jobs
                                                 .get(idx)
+                                                .filter(|j| j.id == job_id)
                                                 .and_then(|j| j.expected_duration_sec)
                                             {
                                                 if let Some(t) = eng.current_snapshot.out_time_sec {
@@ -1423,7 +1827,11 @@ fn start_worker_thread(
                                                         (t / dur).clamp(0.0, 1.0) as f32;
                                                     let overall_frac = (p_idx as f32 + pass_frac)
                                                         / pass_count as f32;
-                                                    if let Some(j) = eng.jobs.get_mut(idx) {
+                                                    if let Some(j) = eng
+                                                        .jobs
+                                                        .get_mut(idx)
+                                                        .filter(|j| j.id == job_id)
+                                                    {
                                                         let prev_pct =
                                                             (j.progress * 100.0).floor() as i32;
                                                         let new_pct =
@@ -1526,8 +1934,8 @@ fn start_worker_thread(
             }
         }
 
-        // Finalize run state cleanly
-        {
+        // Finalize run state cleanly if cancelled/exited outside atomic queue-empty path
+        if !finalized_atomically {
             let mut eng = engine.lock().unwrap();
             let was_cancelled = cancel_flag.load(Ordering::SeqCst);
             if was_cancelled {
@@ -2082,7 +2490,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     c.reset_cpu_draft_to_committed();
                     c.sync_cpu_ui(&ui);
                 }
-                c.parse_command_box_into_queue(&ui, true);
+                let keep_custom_queue = {
+                    let eng = c.engine.lock().unwrap();
+                    eng.queue_customized && !eng.jobs.is_empty()
+                };
+                if !keep_custom_queue {
+                    c.parse_command_box_into_queue(&ui, true);
+                }
                 let job_empty = c.engine.lock().unwrap().jobs.is_empty();
                 if job_empty {
                     drop(c);
@@ -2365,10 +2779,161 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let ui_weak = ui.as_weak();
         let ctrl_rc = ctrl.clone();
+        st.on_append_pending_ipc(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let pending = ctrl_rc.borrow_mut().pending_ipc_commands.take();
+            if let Some(cmd) = pending {
+                match append_commands_to_queue(&ui, &ctrl_rc, &cmd) {
+                    Ok(_) => {
+                        ui.global::<RunnerState>().set_pending_ipc_visible(false);
+                    }
+                    Err(e) => {
+                        let engine = ctrl_rc.borrow().engine.clone();
+                        engine.lock().unwrap().banner =
+                            Some((2, format!("Could not append incoming commands: {e}")));
+                        ui.global::<RunnerState>().set_pending_ipc_visible(false);
+                        sync_runner_ui(&ui, &ctrl_rc);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
         st.on_dismiss_pending_ipc(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
             ctrl_rc.borrow_mut().pending_ipc_commands = None;
             ui.global::<RunnerState>().set_pending_ipc_visible(false);
+        });
+    }
+
+    // --- Live Queue Manipulation & Add Commands Modal ---
+    {
+        let ui_weak = ui.as_weak();
+        st.on_open_add_queue_modal(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let st_g = ui.global::<RunnerState>();
+            st_g.set_add_modal_text("".into());
+            st_g.set_add_modal_valid(false);
+            st_g.set_add_modal_status("Paste FFmpeg command(s) above.".into());
+            st_g.set_add_modal_error("".into());
+            st_g.set_add_modal_warning("".into());
+            st_g.set_modal_kind(4);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_add_modal_text_edited(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            update_add_modal_validation(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_add_modal_load_script(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Some(p) = rfd::FileDialog::new()
+                .add_filter("Command Scripts", &["ps1", "bat", "cmd", "sh", "txt"])
+                .pick_file()
+            {
+                let st_g = ui.global::<RunnerState>();
+                match std::fs::read_to_string(&p) {
+                    Ok(content) => {
+                        st_g.set_add_modal_text(content.into());
+                        update_add_modal_validation(&ui, &ctrl_rc);
+                    }
+                    Err(e) => {
+                        st_g.set_add_modal_valid(false);
+                        st_g.set_add_modal_status("Read failed".into());
+                        st_g.set_add_modal_error(
+                            format!("Failed to read script '{}': {e}", p.display()).into(),
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_add_modal_clear(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.global::<RunnerState>().set_add_modal_text("".into());
+            update_add_modal_validation(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_confirm_add_queue_modal(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let st_g = ui.global::<RunnerState>();
+            let raw = st_g.get_add_modal_text().to_string();
+            match append_commands_to_queue(&ui, &ctrl_rc, &raw) {
+                Ok(_) => {
+                    st_g.set_add_modal_text("".into());
+                    st_g.set_add_modal_valid(false);
+                    st_g.set_add_modal_error("".into());
+                    st_g.set_add_modal_warning("".into());
+                    st_g.set_modal_kind(0);
+                }
+                Err(e) => {
+                    st_g.set_add_modal_valid(false);
+                    st_g.set_add_modal_status("Invalid command".into());
+                    st_g.set_add_modal_error(e.into());
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_move_queue_job(move |job_id, delta| {
+            if job_id <= 0 {
+                return;
+            }
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let engine = ctrl_rc.borrow().engine.clone();
+                let mut eng = engine.lock().unwrap();
+                if let Err(msg) = eng.move_pending_job(job_id as u64, delta) {
+                    eng.banner = Some((1, msg.to_string()));
+                }
+            }
+            sync_runner_ui(&ui, &ctrl_rc);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_remove_queue_job(move |job_id| {
+            if job_id <= 0 {
+                return;
+            }
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let engine = ctrl_rc.borrow().engine.clone();
+                let mut eng = engine.lock().unwrap();
+                match eng.remove_pending_job(job_id as u64) {
+                    Ok(title) => {
+                        eng.banner = Some((0, format!("Removed pending job: {title}")));
+                    }
+                    Err(msg) => {
+                        eng.banner = Some((1, msg.to_string()));
+                    }
+                }
+            }
+            sync_runner_ui(&ui, &ctrl_rc);
         });
     }
 
@@ -2956,7 +3521,125 @@ mod tests {
             "Done"
         );
 
+        // Part 3: verify UI row flags (can_move_up / can_move_down / can_remove) during active run
+        let ui3 = RunnerWindow::new().unwrap();
+        let ctrl3 = Rc::new(RefCell::new(RunnerController::new(
+            PersistenceManager::new(Some(tmp_dir2.clone())),
+        )));
+        let raw3 = "ffmpeg -y -i a.mp4 a_out.mp4\nffmpeg -y -i b.mp4 b_out.mp4";
+        ui3.global::<RunnerState>().set_commands_text(raw3.into());
+        ctrl3.borrow().parse_command_box_into_queue(&ui3, true);
+        {
+            let engine = ctrl3.borrow().engine.clone();
+            let mut eng = engine.lock().unwrap();
+            eng.is_running = true;
+            eng.current_job_idx = Some(0);
+            eng.jobs[0].status = JobStatus::Running;
+            let extra =
+                parse_commands("ffmpeg -y -i c.mp4 c_out.mp4\nffmpeg -y -i d.mp4 d_out.mp4")
+                    .unwrap();
+            eng.append_jobs(extra);
+            assert_eq!(eng.overall_badge.1, "Running · 1/4");
+        }
+        sync_runner_ui(&ui3, &ctrl3);
+        let m = ui3.global::<RunnerState>().get_queue_jobs();
+        assert_eq!(m.row_count(), 4);
+        let r0 = m.row_data(0).unwrap();
+        let r1 = m.row_data(1).unwrap();
+        let r2 = m.row_data(2).unwrap();
+        let r3 = m.row_data(3).unwrap();
+        assert!(!r0.can_remove && !r0.can_move_up && !r0.can_move_down);
+        assert!(r1.can_remove && !r1.can_move_up && r1.can_move_down);
+        assert!(r2.can_remove && r2.can_move_up && r2.can_move_down);
+        assert!(r3.can_remove && r3.can_move_up && !r3.can_move_down);
+        assert!(
+            ui3.global::<RunnerState>()
+                .get_queue_summary()
+                .contains("3 pending"),
+            "queue summary should show pending count"
+        );
+
         let _ = std::fs::remove_dir_all(&tmp_dir2);
+    }
+
+    #[test]
+    fn test_dynamic_queue_append_reorder_remove_and_validation() {
+        let mut eng = EngineShared::new();
+        let initial =
+            parse_commands("ffmpeg -y -i a.mp4 a_out.mp4\nffmpeg -y -i b.mp4 b_out.mp4").unwrap();
+        eng.replace_jobs(initial);
+        assert!(!eng.queue_customized);
+        let id_a = eng.jobs[0].id;
+        let id_b = eng.jobs[1].id;
+        assert_ne!(id_a, id_b);
+
+        // Simulate job 0 actively running
+        eng.is_running = true;
+        eng.current_job_idx = Some(0);
+        eng.jobs[0].status = JobStatus::Running;
+        eng.reindex_and_refresh_badge();
+        assert_eq!(eng.overall_badge.1, "Running · 1/2");
+
+        // Validate modal helper checks
+        let (v_empty, _, _, _) = validate_add_modal_text("   ", &eng);
+        assert!(!v_empty);
+        let (v_bad, _, err_bad, _) = validate_add_modal_text("notffmpeg -i x.mp4 y.mp4", &eng);
+        assert!(!v_bad && err_bad.contains("only executes ffmpeg"));
+        let (v_dup, _, err_dup, warn_dup) =
+            validate_add_modal_text("ffmpeg -y -i x.mp4 b_out.mp4", &eng);
+        assert!(v_dup && err_dup.is_empty() && warn_dup.contains("b_out.mp4"));
+        let (v_null, _, _, warn_null) =
+            validate_add_modal_text("ffmpeg -y -i x.mp4 -f null NUL", &eng);
+        assert!(v_null && warn_null.is_empty());
+
+        // Append c and d while running
+        let extra =
+            parse_commands("ffmpeg -y -i c.mp4 c_out.mp4\nffmpeg -y -i d.mp4 d_out.mp4").unwrap();
+        let added = eng.append_jobs(extra);
+        assert_eq!(added.len(), 2);
+        assert!(eng.queue_customized);
+        assert_eq!(eng.overall_badge.1, "Running · 1/4");
+        let id_c = eng.jobs[2].id;
+        let id_d = eng.jobs[3].id;
+
+        // Active job cannot be moved or removed; pending job cannot move past active job
+        assert!(eng.move_pending_job(id_a, 1).is_err());
+        assert!(eng.remove_pending_job(id_a).is_err());
+        assert!(eng.move_pending_job(id_b, -1).is_err());
+
+        // Move d up twice: [a, b, c, d] -> [a, b, d, c] -> [a, d, b, c]
+        assert_eq!(eng.move_pending_job(id_d, -1), Ok(true));
+        assert_eq!(eng.move_pending_job(id_d, -1), Ok(true));
+        assert_eq!(
+            eng.jobs.iter().map(|j| j.id).collect::<Vec<_>>(),
+            vec![id_a, id_d, id_b, id_c]
+        );
+        // Active job stayed at index 0 untouched
+        assert_eq!(eng.jobs[0].index, 0);
+        assert_eq!(eng.jobs[0].status, JobStatus::Running);
+        assert_eq!(eng.jobs[1].index, 1);
+        assert_eq!(eng.jobs[2].index, 2);
+        assert_eq!(eng.jobs[3].index, 3);
+
+        // Moving d up again past active job a is rejected
+        assert!(eng.move_pending_job(id_d, -1).is_err());
+        // Moving last pending job c down is a harmless no-op
+        assert_eq!(eng.move_pending_job(id_c, 1), Ok(false));
+
+        // Remove pending job b
+        let removed_title = eng.remove_pending_job(id_b).unwrap();
+        assert_eq!(removed_title, "b_out.mp4");
+        assert_eq!(
+            eng.jobs.iter().map(|j| j.id).collect::<Vec<_>>(),
+            vec![id_a, id_d, id_c]
+        );
+        assert_eq!(
+            eng.jobs.iter().map(|j| j.index).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+        assert_eq!(eng.overall_badge.1, "Running · 1/3");
+        // Removing already-removed job returns Err
+        assert!(eng.remove_pending_job(id_b).is_err());
     }
 
     #[test]

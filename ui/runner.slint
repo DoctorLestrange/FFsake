@@ -11,6 +11,7 @@ export struct CpuCoreChip {
 }
 
 export struct RunnerJobRow {
+    job_id: int,
     index_text: string,
     title: string,
     subtitle: string,
@@ -18,6 +19,9 @@ export struct RunnerJobRow {
     status_code: int, // 0=Pending, 1=Running, 2=Paused, 3=Done, 4=Skipped, 5=Failed, 6=Cancelled
     progress_text: string,
     is_current: bool,
+    can_move_up: bool,
+    can_move_down: bool,
+    can_remove: bool,
 }
 
 export global RunnerState {
@@ -60,10 +64,17 @@ export global RunnerState {
     in-out property <bool> auto_scroll: true;
     in-out property <string> copy_log_text: "Copy Log";
 
-    // Modals (0=none, 1=settings, 2=confirm close, 3=cpu core picker)
+    // Modals (0=none, 1=settings, 2=confirm close, 3=cpu core picker, 4=add commands to queue)
     in-out property <int> modal_kind: 0;
     in-out property <string> dlg_ffmpeg_path: "ffmpeg";
     in-out property <string> dlg_ffprobe_path: "ffprobe";
+
+    // Add Commands Modal State
+    in-out property <string> add_modal_text: "";
+    in-out property <bool> add_modal_valid: false;
+    in-out property <string> add_modal_status: "Paste FFmpeg command(s) above.";
+    in-out property <string> add_modal_error: "";
+    in-out property <string> add_modal_warning: "";
 
     // OS-Level CPU Core / Thread Control
     in-out property <[string]> cpu_mode_labels: ["Auto (All Cores)", "Limit Threads", "Specific Cores..."];
@@ -103,8 +114,17 @@ export global RunnerState {
     callback save_log();
 
     callback apply_pending_ipc();
+    callback append_pending_ipc();
     callback dismiss_pending_ipc();
     callback confirm_force_close();
+
+    callback open_add_queue_modal();
+    callback add_modal_text_edited();
+    callback add_modal_load_script();
+    callback add_modal_clear();
+    callback confirm_add_queue_modal();
+    callback move_queue_job(int, int); // (job_id, delta: -1=up, +1=down)
+    callback remove_queue_job(int);    // (job_id)
 
     callback cpu_mode_changed(int);
     callback cpu_count_changed(int);
@@ -291,9 +311,17 @@ export component RunnerWindow inherits Window {
                         alignment: center;
                         FButton {
                             compact: true;
+                            primary: RunnerState.is_running;
+                            text: "Append to Queue";
+                            clicked => { RunnerState.append_pending_ipc(); }
+                        }
+                    }
+                    if !RunnerState.is_running : VerticalLayout {
+                        alignment: center;
+                        FButton {
+                            compact: true;
                             primary: true;
-                            enabled: !RunnerState.is_running;
-                            text: RunnerState.is_running ? "Waiting for Finish" : "Load New Commands";
+                            text: "Load & Replace";
                             clicked => { RunnerState.apply_pending_ipc(); }
                         }
                     }
@@ -336,12 +364,12 @@ export component RunnerWindow inherits Window {
             // --- Commands Box + Queue Split ---
             HorizontalLayout {
                 vertical-stretch: 0;
-                height: 205px;
+                height: 222px;
                 spacing: 10px;
 
                 // Left: Command Box
                 Rectangle {
-                    horizontal-stretch: 1.4;
+                    horizontal-stretch: 1.15;
                     background: Theme.bg_surface;
                     border-width: 1px;
                     border-color: Theme.border;
@@ -430,9 +458,9 @@ export component RunnerWindow inherits Window {
                     }
                 }
 
-                // Right: Queue List
+                // Right: Queue List (active/finished + inline editable pending rows)
                 Rectangle {
-                    horizontal-stretch: 1.0;
+                    horizontal-stretch: 1.25;
                     background: Theme.bg_surface;
                     border-width: 1px;
                     border-color: Theme.border;
@@ -453,12 +481,19 @@ export component RunnerWindow inherits Window {
                                 color: Theme.text_secondary;
                                 vertical-alignment: center;
                             }
-                            Rectangle { horizontal-stretch: 1; }
                             Text {
                                 text: RunnerState.queue_summary;
-                                font-size: 11.5px;
+                                font-size: 11px;
                                 color: Theme.text_muted;
                                 vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            FButton {
+                                compact: true;
+                                primary: RunnerState.is_running;
+                                text: "+ Add...";
+                                clicked => { RunnerState.open_add_queue_modal(); }
                             }
                         }
 
@@ -471,7 +506,7 @@ export component RunnerWindow inherits Window {
                             clip: true;
 
                             if RunnerState.queue_jobs.length == 0 : Text {
-                                text: "No queued jobs parsed yet.";
+                                text: "No queued jobs yet. Paste commands or click \"+ Add...\".";
                                 font-size: 12px;
                                 color: Theme.text_muted;
                                 horizontal-alignment: center;
@@ -497,7 +532,7 @@ export component RunnerWindow inherits Window {
                                         HorizontalLayout {
                                             padding-left: 8px;
                                             padding-right: 8px;
-                                            spacing: 8px;
+                                            spacing: 6px;
 
                                             Text {
                                                 width: 22px;
@@ -528,7 +563,82 @@ export component RunnerWindow inherits Window {
                                                 }
                                             }
 
-                                            Text {
+                                            if job.can_remove : HorizontalLayout {
+                                                spacing: 3px;
+                                                alignment: center;
+
+                                                Rectangle {
+                                                    width: 22px;
+                                                    height: 22px;
+                                                    border-radius: 4px;
+                                                    border-width: 1px;
+                                                    border-color: job.can_move_up && up-ta.has-hover ? Theme.accent : Theme.border;
+                                                    background: !job.can_move_up ? transparent
+                                                        : up-ta.pressed ? Theme.bg_button_pressed
+                                                        : up-ta.has-hover ? Theme.bg_button_hover : Theme.bg_input;
+                                                    up-ta := TouchArea {
+                                                        enabled: job.can_move_up;
+                                                        mouse-cursor: job.can_move_up ? pointer : default;
+                                                        clicked => { RunnerState.move_queue_job(job.job_id, -1); }
+                                                    }
+                                                    Text {
+                                                        text: "↑";
+                                                        font-size: 11.5px;
+                                                        font-weight: 700;
+                                                        color: job.can_move_up ? Theme.text_primary : Theme.text_muted;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+
+                                                Rectangle {
+                                                    width: 22px;
+                                                    height: 22px;
+                                                    border-radius: 4px;
+                                                    border-width: 1px;
+                                                    border-color: job.can_move_down && dn-ta.has-hover ? Theme.accent : Theme.border;
+                                                    background: !job.can_move_down ? transparent
+                                                        : dn-ta.pressed ? Theme.bg_button_pressed
+                                                        : dn-ta.has-hover ? Theme.bg_button_hover : Theme.bg_input;
+                                                    dn-ta := TouchArea {
+                                                        enabled: job.can_move_down;
+                                                        mouse-cursor: job.can_move_down ? pointer : default;
+                                                        clicked => { RunnerState.move_queue_job(job.job_id, 1); }
+                                                    }
+                                                    Text {
+                                                        text: "↓";
+                                                        font-size: 11.5px;
+                                                        font-weight: 700;
+                                                        color: job.can_move_down ? Theme.text_primary : Theme.text_muted;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+
+                                                Rectangle {
+                                                    width: 22px;
+                                                    height: 22px;
+                                                    border-radius: 4px;
+                                                    border-width: 1px;
+                                                    border-color: rm-ta.has-hover ? Theme.error : Theme.border;
+                                                    background: rm-ta.pressed ? Theme.bg_button_pressed
+                                                        : rm-ta.has-hover ? Theme.bg_button_hover : Theme.bg_input;
+                                                    rm-ta := TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => { RunnerState.remove_queue_job(job.job_id); }
+                                                    }
+                                                    Text {
+                                                        text: "×";
+                                                        font-size: 13px;
+                                                        font-weight: 700;
+                                                        color: rm-ta.has-hover ? Theme.error : Theme.text_secondary;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+
+                                            if !job.can_remove : Text {
                                                 text: job.progress_text;
                                                 font-size: 11px;
                                                 font-family: "Consolas";
@@ -775,7 +885,7 @@ export component RunnerWindow inherits Window {
             // --- Large Raw Console Output Panel ---
             Rectangle {
                 vertical-stretch: 1;
-                min-height: 180px;
+                min-height: 150px;
                 background: Theme.bg_surface;
                 border-width: 1px;
                 border-color: Theme.border;
@@ -1113,6 +1223,151 @@ export component RunnerWindow inherits Window {
                         primary: true;
                         text: "Apply";
                         clicked => { RunnerState.save_cpu_modal(); }
+                    }
+                }
+            }
+        }
+
+        // Add FFmpeg Commands to Queue Modal
+        if RunnerState.modal_kind == 4 : Rectangle {
+            width: min(parent.width - 40px, 660px);
+            height: min(parent.height - 40px, add-col.preferred-height);
+            background: Theme.bg_surface;
+            border-width: 1px;
+            border-color: Theme.border_strong;
+            border-radius: 10px;
+
+            add-col := VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "Add FFmpeg Commands to Queue";
+                        font-size: 15px;
+                        font-weight: 700;
+                        color: Theme.text_primary;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        height: 22px;
+                        border-radius: 5px;
+                        background: Theme.badge_bg;
+                        border-width: 1px;
+                        border-color: RunnerState.add_modal_text == "" ? Theme.border
+                            : RunnerState.add_modal_valid ? Theme.success : Theme.error;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                text: RunnerState.add_modal_status;
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: RunnerState.add_modal_text == "" ? Theme.text_muted
+                                    : RunnerState.add_modal_valid ? Theme.success : Theme.error;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Paste valid FFmpeg command(s) (PowerShell, CMD, Bash, or plain ffmpeg args). They will be verified and appended as pending jobs without interrupting active encoding.";
+                    font-size: 11.5px;
+                    color: Theme.text_secondary;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    FButton {
+                        compact: true;
+                        text: "Load Script...";
+                        clicked => { RunnerState.add_modal_load_script(); }
+                    }
+                    FButton {
+                        compact: true;
+                        text: "Clear";
+                        enabled: RunnerState.add_modal_text != "";
+                        clicked => { RunnerState.add_modal_clear(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                Rectangle {
+                    height: 190px;
+                    background: Theme.bg_input;
+                    border-width: 1px;
+                    border-color: RunnerState.add_modal_error != "" ? Theme.error
+                        : RunnerState.add_modal_valid ? Theme.success : Theme.border;
+                    border-radius: 7px;
+                    clip: true;
+
+                    if RunnerState.add_modal_text == "" : Text {
+                        x: 10px;
+                        y: 8px;
+                        width: parent.width - 20px;
+                        text: "ffmpeg -y -i \"C:\\Videos\\extra.mp4\" -c:v libx264 \"C:\\Videos\\extra_encoded.mp4\"";
+                        font-size: 12px;
+                        font-family: "Consolas";
+                        color: Theme.text_muted;
+                        wrap: word-wrap;
+                    }
+
+                    ScrollView {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, add-ti.preferred-height + 16px);
+
+                        add-ti := TextInput {
+                            x: 10px;
+                            y: 8px;
+                            width: max(120px, parent.visible-width - 20px);
+                            height: max(parent.visible-height - 16px, self.preferred-height);
+                            text <=> RunnerState.add_modal_text;
+                            single-line: false;
+                            wrap: word-wrap;
+                            font-family: "Consolas";
+                            font-size: 12px;
+                            color: Theme.text_primary;
+                            selection-background-color: Theme.accent;
+                            selection-foreground-color: Theme.accent_text;
+                            edited => { RunnerState.add_modal_text_edited(); }
+                        }
+                    }
+                }
+
+                if RunnerState.add_modal_error != "" : Text {
+                    text: RunnerState.add_modal_error;
+                    font-size: 11.5px;
+                    color: Theme.error;
+                    wrap: word-wrap;
+                }
+
+                if RunnerState.add_modal_error == "" && RunnerState.add_modal_warning != "" : Text {
+                    text: RunnerState.add_modal_warning;
+                    font-size: 11.5px;
+                    color: Theme.warning;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { horizontal-stretch: 1; }
+                    FButton {
+                        text: "Cancel";
+                        clicked => { RunnerState.modal_kind = 0; }
+                    }
+                    FButton {
+                        primary: true;
+                        text: "Add to Queue";
+                        enabled: RunnerState.add_modal_valid;
+                        clicked => { RunnerState.confirm_add_queue_modal(); }
                     }
                 }
             }
