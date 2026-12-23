@@ -5,7 +5,7 @@
 
   <p>
     <a href="https://github.com/DoctorLestrange/FFsake/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-cargo%20test-3a3a3a?style=flat-square" alt="CI" /></a>
-    <a href="https://github.com/DoctorLestrange/FFsake/releases"><img src="https://img.shields.io/badge/release-v0.4.2-D98A3C?style=flat-square" alt="Release v0.4.2" /></a>
+    <a href="https://github.com/DoctorLestrange/FFsake/releases"><img src="https://img.shields.io/badge/release-v0.5.0-D98A3C?style=flat-square" alt="Release v0.5.0" /></a>
     <img src="https://img.shields.io/badge/rust-stable-3a3a3a?style=flat-square" alt="Rust" />
     <img src="https://img.shields.io/badge/UI-Slint-3a3a3a?style=flat-square" alt="Slint" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3a3a3a?style=flat-square" alt="MIT License" /></a>
@@ -37,16 +37,16 @@
 
 ---
 
-## Download Standalone App (`v0.4.2`)
+## Download Standalone App (`v0.5.0`)
 
 Prebuilt native installers and portable archives (requiring **no Rust or external UI libraries**) are available on the [**Releases**](https://github.com/DoctorLestrange/FFsake/releases) page:
 
 | Platform | Download | Notes |
 | --- | --- | --- |
-| **Windows Installer (x64)** | `FFsake-v0.4.2-windows-x64-setup.exe` | Standard Windows installer (`FFsake.exe` + `ffsake-runner.exe`, Start Menu shortcuts & uninstaller) |
-| **Windows Portable (x64)** | `FFsake-v0.4.2-windows-x64.zip` | Extract and launch `FFsake.exe` or `ffsake-runner.exe` |
-| **Linux Package (Debian / Ubuntu x64)** | `FFsake-v0.4.2-linux-x64.deb` | Install via `sudo apt install ./FFsake-v0.4.2-linux-x64.deb` |
-| **Linux Portable / Script Installer (x64)** | `FFsake-v0.4.2-linux-x64.tar.gz` | Run `./FFsake`, `./ffsake-runner`, or `./install.sh` for desktop integration |
+| **Windows Installer (x64)** | `FFsake-v0.5.0-windows-x64-setup.exe` | Standard Windows installer (`FFsake.exe` + `ffsake-runner.exe`, Start Menu shortcuts & uninstaller) |
+| **Windows Portable (x64)** | `FFsake-v0.5.0-windows-x64.zip` | Extract and launch `FFsake.exe` or `ffsake-runner.exe` |
+| **Linux Package (Debian / Ubuntu x64)** | `FFsake-v0.5.0-linux-x64.deb` | Install via `sudo apt install ./FFsake-v0.5.0-linux-x64.deb` |
+| **Linux Portable / Script Installer (x64)** | `FFsake-v0.5.0-linux-x64.tar.gz` | Run `./FFsake`, `./ffsake-runner`, or `./install.sh` for desktop integration |
 
 > **FFmpeg Requirement:** FFsake uses `ffmpeg` and `ffprobe` on your system `PATH` (or placed next to the `FFsake` executable, or configured under **Settings**).
 

@@ -2,6 +2,18 @@
 
 All notable changes to **FFsake** will be documented in this file.
 
+## [0.5.0] - 2026-12-23
+
+### Added
+- **Live Queue Appending (`FFsake Runner`)**: Added a **`+ Add...`** button in the **QUEUE** header (enabled both when idle and during active encoding) that opens a validation dialog with a multi-line monospace command box, **Load Script...**, **Clear**, live `parse_commands` verification badge, wrapped error details, and non-blocking duplicate-output warnings.
+- **Pending Job Reordering & Removal (`FFsake Runner`)**: Added inline **`↑`**, **`↓`**, and **`×`** controls directly on `Pending` queue rows that have not started yet, backed by stable job IDs (`EncodeJob::id`) so active and completed jobs can never be altered or shifted mid-run.
+- **Append Incoming IPC Commands While Encoding (`FFsake Runner`)**: Added **`Append to Queue`** directly on the FFsake IPC handoff banner so incoming commands can be queued immediately during an active encode without waiting for completion.
+- **Dynamic Worker Loop & Background Duration Probing (`FFsake Runner`)**: Refactored the Runner worker thread to dynamically claim the next `Pending` job under the engine lock with atomic empty-queue finalization, and added background `ffprobe` duration probing matched by job ID for newly appended jobs.
+
+### Fixed
+- **Queue Control & Status Pill Vertical Alignment (`FFsake Runner`)**: Vertically centered inline **`↑`**, **`↓`**, and **`×`** buttons on pending queue rows and the live validation status pill inside the **Add Commands** modal.
+- **Resumed Partial Queue ETA & Emptied Custom Queue Handling (`FFsake Runner`)**: Computed ETA relative to `run_baseline_progress` so resuming a partially finished queue reports accurate remaining time, kept emptied custom queues authoritative so **Start Encode** never resurrects stale commands from the text box, and eliminated a stale `cancel_flag` race during background duration probing.
+
 ## [0.4.2] - 2026-12-21
 
 ### Fixed
