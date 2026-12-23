@@ -1259,23 +1259,26 @@ export component RunnerWindow inherits Window {
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                     }
-                    Rectangle {
-                        height: 22px;
-                        border-radius: 5px;
-                        background: Theme.badge_bg;
-                        border-width: 1px;
-                        border-color: RunnerState.add_modal_text == "" ? Theme.border
-                            : RunnerState.add_modal_valid ? Theme.success : Theme.error;
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            Text {
-                                text: RunnerState.add_modal_status;
-                                font-size: 11px;
-                                font-weight: 600;
-                                color: RunnerState.add_modal_text == "" ? Theme.text_muted
-                                    : RunnerState.add_modal_valid ? Theme.success : Theme.error;
-                                vertical-alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 22px;
+                            border-radius: 5px;
+                            background: Theme.badge_bg;
+                            border-width: 1px;
+                            border-color: RunnerState.add_modal_text == "" ? Theme.border
+                                : RunnerState.add_modal_valid ? Theme.success : Theme.error;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text {
+                                    text: RunnerState.add_modal_status;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: RunnerState.add_modal_text == "" ? Theme.text_muted
+                                        : RunnerState.add_modal_valid ? Theme.success : Theme.error;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
                     }

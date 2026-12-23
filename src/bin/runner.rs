@@ -143,6 +143,7 @@ struct EngineShared {
     run_id: u64,
     next_job_id: u64,
     queue_customized: bool,
+    run_baseline_progress: f32,
     #[cfg(target_os = "macos")]
     mac_governor: Option<MacCpuGovernor>,
 }
@@ -187,6 +188,7 @@ impl EngineShared {
             run_id: 0,
             next_job_id: 1,
             queue_customized: false,
+            run_baseline_progress: 0.0,
             #[cfg(target_os = "macos")]
             mac_governor: None,
         }
@@ -947,13 +949,17 @@ fn sync_runner_ui(ui: &RunnerWindow, ctrl_rc: &Rc<RefCell<RunnerController>>) ->
 
             let tot_prog = eng.total_progress_fraction();
             let elapsed = eng.effective_elapsed();
-            let eta_part = if eng.is_running && tot_prog > 0.02 && tot_prog < 0.999 {
-                let total_est = elapsed.as_secs_f64() / tot_prog as f64;
-                let rem = (total_est - elapsed.as_secs_f64()).max(0.0);
-                format!(" · ETA {}", format_eta_clock(rem))
-            } else {
-                String::new()
-            };
+            let progress_done_this_run =
+                (tot_prog as f64 - eng.run_baseline_progress as f64).max(0.0);
+            let progress_rem = (1.0 - tot_prog as f64).max(0.0);
+            let eta_part =
+                if eng.is_running && progress_done_this_run > 0.02 && progress_rem > 0.001 {
+                    let rate = progress_done_this_run / elapsed.as_secs_f64().max(0.001);
+                    let rem = (progress_rem / rate).max(0.0);
+                    format!(" · ETA {}", format_eta_clock(rem))
+                } else {
+                    String::new()
+                };
             let tot_label = if count == 0 {
                 "Batch Progress".to_string()
             } else {
@@ -998,7 +1004,9 @@ fn sync_runner_ui(ui: &RunnerWindow, ctrl_rc: &Rc<RefCell<RunnerController>>) ->
                 q_sum,
                 eng.is_running,
                 eng.is_paused,
-                !eng.is_running && ffmpeg_ok && (count > 0 || has_cmd_text),
+                !eng.is_running
+                    && ffmpeg_ok
+                    && (count > 0 || (!eng.queue_customized && has_cmd_text)),
                 can_open_out,
                 cur_prog,
                 cur_indet,
@@ -1271,7 +1279,7 @@ fn spawn_duration_probe_for_jobs(
     engine: Arc<Mutex<EngineShared>>,
     jobs: Vec<(u64, EncodeJob)>,
     ffprobe_exe: String,
-    cancel_flag: Option<Arc<AtomicBool>>,
+    active_run_cancel: Option<(u64, Arc<AtomicBool>)>,
     ui_weak: slint::Weak<RunnerWindow>,
 ) {
     if jobs.is_empty() {
@@ -1279,13 +1287,14 @@ fn spawn_duration_probe_for_jobs(
     }
     std::thread::spawn(move || {
         for (job_id, job) in jobs {
-            if cancel_flag
-                .as_ref()
-                .is_some_and(|f| f.load(Ordering::SeqCst))
-            {
+            let cancel_ref = active_run_cancel.as_ref().and_then(|(rid, flag)| {
+                let eng = engine.lock().unwrap();
+                (eng.is_running && eng.run_id == *rid).then_some(flag)
+            });
+            if cancel_ref.is_some_and(|f| f.load(Ordering::SeqCst)) {
                 break;
             }
-            if let Some(dur) = probe_job_duration(&job, &ffprobe_exe, cancel_flag.as_deref()) {
+            if let Some(dur) = probe_job_duration(&job, &ffprobe_exe, cancel_ref.map(Arc::as_ref)) {
                 let mut eng = engine.lock().unwrap();
                 if let Some(target) = eng
                     .jobs
@@ -1312,16 +1321,15 @@ fn append_commands_to_queue(
 ) -> Result<usize, String> {
     let parsed = parse_commands(raw)?;
     let count = parsed.len();
-    let (engine, ffprobe_exe, cancel_opt) = {
+    let (engine, ffprobe_exe, cancel_flag) = {
         let c = ctrl_rc.borrow();
-        let is_running = c.engine.lock().unwrap().is_running;
         (
             c.engine.clone(),
             c.settings.ffprobe_path.clone(),
-            is_running.then(|| c.cancel_flag.clone()),
+            c.cancel_flag.clone(),
         )
     };
-    let added = {
+    let (added, active_run_cancel) = {
         let mut eng = engine.lock().unwrap();
         let added = eng.append_jobs(parsed);
         let msg = if eng.is_running {
@@ -1336,9 +1344,10 @@ fn append_commands_to_queue(
             )
         };
         eng.banner = Some((0, msg));
-        added
+        let active_cancel = eng.is_running.then_some((eng.run_id, cancel_flag));
+        (added, active_cancel)
     };
-    spawn_duration_probe_for_jobs(engine, added, ffprobe_exe, cancel_opt, ui.as_weak());
+    spawn_duration_probe_for_jobs(engine, added, ffprobe_exe, active_run_cancel, ui.as_weak());
     sync_runner_ui(ui, ctrl_rc);
     Ok(count)
 }
@@ -1394,6 +1403,7 @@ fn start_worker_thread(
                     j.note.clear();
                 }
             }
+            eng.run_baseline_progress = eng.total_progress_fraction();
             eng.jobs_revision += 1;
             let pending_len = eng
                 .jobs
@@ -1590,7 +1600,7 @@ fn start_worker_thread(
             }) {
                 let mut eng = engine.lock().unwrap();
                 let mut skipped_msg = None;
-                if let Some(j) = eng.jobs.get_mut(idx) {
+                if let Some(j) = eng.jobs.get_mut(idx).filter(|j| j.id == job_id) {
                     j.status = JobStatus::Skipped;
                     j.progress = 1.0;
                     j.note = "Output exists (-n)".to_string();
@@ -1903,7 +1913,7 @@ fn start_worker_thread(
                 user_paused.store(false, Ordering::SeqCst);
 
                 let mut log_line_to_push: Option<String> = None;
-                if let Some(j) = eng.jobs.get_mut(idx) {
+                if let Some(j) = eng.jobs.get_mut(idx).filter(|j| j.id == job_id) {
                     if cancelled {
                         j.status = JobStatus::Cancelled;
                         j.note = "Cancelled".to_string();
@@ -2490,10 +2500,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     c.reset_cpu_draft_to_committed();
                     c.sync_cpu_ui(&ui);
                 }
-                let keep_custom_queue = {
-                    let eng = c.engine.lock().unwrap();
-                    eng.queue_customized && !eng.jobs.is_empty()
-                };
+                let keep_custom_queue = c.engine.lock().unwrap().queue_customized;
                 if !keep_custom_queue {
                     c.parse_command_box_into_queue(&ui, true);
                 }
@@ -3557,6 +3564,57 @@ mod tests {
                 .get_queue_summary()
                 .contains("3 pending"),
             "queue summary should show pending count"
+        );
+
+        // Part 4: deleting every job from a customized queue must NOT re-enable Start Encode
+        // from stale commands_text.
+        let ui4 = RunnerWindow::new().unwrap();
+        let ctrl4 = Rc::new(RefCell::new(RunnerController::new(
+            PersistenceManager::new(Some(tmp_dir2.clone())),
+        )));
+        ui4.global::<RunnerState>().set_ffmpeg_ok(true);
+        ui4.global::<RunnerState>()
+            .set_commands_text("ffmpeg -y -i a.mp4 a_out.mp4".into());
+        ctrl4.borrow().parse_command_box_into_queue(&ui4, true);
+        let sole_id = ctrl4.borrow().engine.lock().unwrap().jobs[0].id;
+        ctrl4
+            .borrow()
+            .engine
+            .lock()
+            .unwrap()
+            .remove_pending_job(sole_id)
+            .unwrap();
+        sync_runner_ui(&ui4, &ctrl4);
+        assert!(
+            !ui4.global::<RunnerState>().get_can_start(),
+            "Start Encode must stay disabled when customized queue was emptied"
+        );
+
+        // Part 5: resumed partial queue computes ETA relative to run_baseline_progress
+        {
+            let engine = ctrl4.borrow().engine.clone();
+            let mut eng = engine.lock().unwrap();
+            let jobs = parse_commands("ffmpeg -y -i a.mp4 a_out.mp4\nffmpeg -y -i b.mp4 b_out.mp4")
+                .unwrap();
+            eng.replace_jobs(jobs);
+            eng.jobs[0].status = JobStatus::Completed;
+            eng.jobs[0].progress = 1.0;
+            eng.jobs[1].status = JobStatus::Running;
+            eng.jobs[1].progress = 0.5;
+            eng.is_running = true;
+            eng.queue_customized = true;
+            eng.run_baseline_progress = 0.5;
+            eng.started_at = Some(Instant::now() - Duration::from_secs(10));
+            eng.current_job_idx = Some(1);
+            eng.jobs_revision += 1;
+        }
+        sync_runner_ui(&ui4, &ctrl4);
+        let metrics = ui4.global::<RunnerState>().get_total_metrics().to_string();
+        assert!(
+            metrics.contains("ETA 00:10")
+                || metrics.contains("ETA 00:09")
+                || metrics.contains("ETA 00:11"),
+            "Expected ~10s remaining ETA on resumed run, got: {metrics}"
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir2);
