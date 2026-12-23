@@ -1,6 +1,6 @@
 [package]
 name = "ffsake"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 description = "FFsake - Professional FFmpeg command constructor with ffprobe inspection and persistent profiles"
 repository = "https://github.com/DoctorLestrange/FFsake"

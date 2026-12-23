@@ -2,6 +2,11 @@
 
 All notable changes to **FFsake** will be documented in this file.
 
+## [0.5.1] - 2026-12-23
+
+### Added
+- **Dismissible Notification Banner (`FFsake Runner`)**: Added a vertically centered **`×`** close button at the right end of the top notification banner (`RunnerState.dismiss_banner`) with text elision so long messages never push the button off-screen. Dismissing clears `EngineShared::banner` under the engine lock so the banner stays closed across UI sync ticks until a new notification arrives.
+
 ## [0.5.0] - 2026-12-23
 
 ### Added
