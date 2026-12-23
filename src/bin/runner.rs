@@ -2019,6 +2019,11 @@ fn start_worker_thread(
     });
 }
 
+fn dismiss_banner(ui: &RunnerWindow, ctrl_rc: &Rc<RefCell<RunnerController>>) {
+    ctrl_rc.borrow().engine.lock().unwrap().banner = None;
+    sync_runner_ui(ui, ctrl_rc);
+}
+
 fn load_commands_from_text(
     ui: &RunnerWindow,
     ctrl_rc: &Rc<RefCell<RunnerController>>,
@@ -2816,6 +2821,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_rc = ctrl.clone();
+        st.on_dismiss_banner(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            dismiss_banner(&ui, &ctrl_rc);
+        });
+    }
+
     // --- Live Queue Manipulation & Add Commands Modal ---
     {
         let ui_weak = ui.as_weak();
@@ -3456,6 +3470,74 @@ mod tests {
         assert_eq!(
             diff_after_replace, 0,
             "in-place VecModel update must match full ModelRc replace pixel-for-pixel"
+        );
+
+        // Verify notification banner close button renders vertically centered at the right end
+        // even when banner text is very long, and disappears cleanly on dismiss.
+        {
+            let engine = ctrl.borrow().engine.clone();
+            engine.lock().unwrap().banner = Some((
+                2,
+                "Operation cancelled — a very long diagnostic message that must elide cleanly without pushing the close button off the right edge of the banner.".to_string(),
+            ));
+        }
+        sync_runner_ui(&ui, &ctrl);
+        assert!(st.get_banner_visible());
+        let mut buf_banner_shown = vec![PremultipliedRgbaColor::default(); 1120 * 760];
+        win.draw_if_needed(|r| {
+            r.render(&mut buf_banner_shown, 1120);
+        });
+
+        dismiss_banner(&ui, &ctrl);
+        assert!(ctrl.borrow().engine.lock().unwrap().banner.is_none());
+        assert!(!st.get_banner_visible());
+        // Subsequent sync ticks must keep banner dismissed.
+        sync_runner_ui(&ui, &ctrl);
+        assert!(!st.get_banner_visible());
+
+        // New banner after dismissal appears normally.
+        ctrl.borrow().engine.lock().unwrap().banner =
+            Some((0, "Removed pending job: test.mp4".to_string()));
+        sync_runner_ui(&ui, &ctrl);
+        assert!(st.get_banner_visible());
+        assert_eq!(
+            st.get_banner_text().as_str(),
+            "Removed pending job: test.mp4"
+        );
+
+        dismiss_banner(&ui, &ctrl);
+        assert!(!st.get_banner_visible());
+        let mut buf_banner_hidden = vec![PremultipliedRgbaColor::default(); 1120 * 760];
+        win.draw_if_needed(|r| {
+            r.render(&mut buf_banner_hidden, 1120);
+        });
+
+        let mut close_glyph_pixels = 0;
+        let mut y_min = usize::MAX;
+        let mut y_max = 0usize;
+        for y in 66..98 {
+            for x in 1078..1102 {
+                let p1 = buf_banner_shown[y * 1120 + x];
+                let p2 = buf_banner_hidden[y * 1120 + x];
+                if p1.red > p2.red.saturating_add(40)
+                    && p1.green > p2.green.saturating_add(40)
+                    && p1.blue > p2.blue.saturating_add(40)
+                {
+                    close_glyph_pixels += 1;
+                    y_min = y_min.min(y);
+                    y_max = y_max.max(y);
+                }
+            }
+        }
+        assert!(
+            close_glyph_pixels >= 4,
+            "expected close glyph pixels in right end of banner, found {close_glyph_pixels}"
+        );
+        // Banner starts at y=66 (top bar 54 + body padding 12) and has height 32 (y=66..98, center y=82).
+        let center_y = (y_min + y_max) as f32 / 2.0;
+        assert!(
+            (center_y - 82.0).abs() <= 2.5,
+            "expected close glyph centered around y=82, got {center_y} (y_min={y_min}, y_max={y_max})"
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
