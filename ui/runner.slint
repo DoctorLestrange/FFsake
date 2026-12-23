@@ -563,77 +563,85 @@ export component RunnerWindow inherits Window {
                                                 }
                                             }
 
-                                            if job.can_remove : HorizontalLayout {
-                                                spacing: 3px;
+                                            if job.can_remove : VerticalLayout {
                                                 alignment: center;
+                                                HorizontalLayout {
+                                                    spacing: 3px;
 
-                                                Rectangle {
-                                                    width: 22px;
-                                                    height: 22px;
-                                                    border-radius: 4px;
-                                                    border-width: 1px;
-                                                    border-color: job.can_move_up && up-ta.has-hover ? Theme.accent : Theme.border;
-                                                    background: !job.can_move_up ? transparent
-                                                        : up-ta.pressed ? Theme.bg_button_pressed
-                                                        : up-ta.has-hover ? Theme.bg_button_hover : Theme.bg_input;
-                                                    up-ta := TouchArea {
-                                                        enabled: job.can_move_up;
-                                                        mouse-cursor: job.can_move_up ? pointer : default;
-                                                        clicked => { RunnerState.move_queue_job(job.job_id, -1); }
+                                                    Rectangle {
+                                                        width: 22px;
+                                                        height: 22px;
+                                                        border-radius: 4px;
+                                                        border-width: 1px;
+                                                        border-color: job.can_move_up && up-ta.has-hover ? Theme.accent : Theme.border;
+                                                        background: !job.can_move_up ? transparent
+                                                            : up-ta.pressed ? Theme.bg_button_pressed
+                                                            : up-ta.has-hover ? Theme.bg_button_hover : Theme.bg_input;
+                                                        up-ta := TouchArea {
+                                                            enabled: job.can_move_up;
+                                                            mouse-cursor: job.can_move_up ? pointer : default;
+                                                            clicked => { RunnerState.move_queue_job(job.job_id, -1); }
+                                                        }
+                                                        Text {
+                                                            width: 100%;
+                                                            height: 100%;
+                                                            text: "↑";
+                                                            font-size: 11.5px;
+                                                            font-weight: 700;
+                                                            color: job.can_move_up ? Theme.text_primary : Theme.text_muted;
+                                                            horizontal-alignment: center;
+                                                            vertical-alignment: center;
+                                                        }
                                                     }
-                                                    Text {
-                                                        text: "↑";
-                                                        font-size: 11.5px;
-                                                        font-weight: 700;
-                                                        color: job.can_move_up ? Theme.text_primary : Theme.text_muted;
-                                                        horizontal-alignment: center;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
 
-                                                Rectangle {
-                                                    width: 22px;
-                                                    height: 22px;
-                                                    border-radius: 4px;
-                                                    border-width: 1px;
-                                                    border-color: job.can_move_down && dn-ta.has-hover ? Theme.accent : Theme.border;
-                                                    background: !job.can_move_down ? transparent
-                                                        : dn-ta.pressed ? Theme.bg_button_pressed
-                                                        : dn-ta.has-hover ? Theme.bg_button_hover : Theme.bg_input;
-                                                    dn-ta := TouchArea {
-                                                        enabled: job.can_move_down;
-                                                        mouse-cursor: job.can_move_down ? pointer : default;
-                                                        clicked => { RunnerState.move_queue_job(job.job_id, 1); }
+                                                    Rectangle {
+                                                        width: 22px;
+                                                        height: 22px;
+                                                        border-radius: 4px;
+                                                        border-width: 1px;
+                                                        border-color: job.can_move_down && dn-ta.has-hover ? Theme.accent : Theme.border;
+                                                        background: !job.can_move_down ? transparent
+                                                            : dn-ta.pressed ? Theme.bg_button_pressed
+                                                            : dn-ta.has-hover ? Theme.bg_button_hover : Theme.bg_input;
+                                                        dn-ta := TouchArea {
+                                                            enabled: job.can_move_down;
+                                                            mouse-cursor: job.can_move_down ? pointer : default;
+                                                            clicked => { RunnerState.move_queue_job(job.job_id, 1); }
+                                                        }
+                                                        Text {
+                                                            width: 100%;
+                                                            height: 100%;
+                                                            text: "↓";
+                                                            font-size: 11.5px;
+                                                            font-weight: 700;
+                                                            color: job.can_move_down ? Theme.text_primary : Theme.text_muted;
+                                                            horizontal-alignment: center;
+                                                            vertical-alignment: center;
+                                                        }
                                                     }
-                                                    Text {
-                                                        text: "↓";
-                                                        font-size: 11.5px;
-                                                        font-weight: 700;
-                                                        color: job.can_move_down ? Theme.text_primary : Theme.text_muted;
-                                                        horizontal-alignment: center;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
 
-                                                Rectangle {
-                                                    width: 22px;
-                                                    height: 22px;
-                                                    border-radius: 4px;
-                                                    border-width: 1px;
-                                                    border-color: rm-ta.has-hover ? Theme.error : Theme.border;
-                                                    background: rm-ta.pressed ? Theme.bg_button_pressed
-                                                        : rm-ta.has-hover ? Theme.bg_button_hover : Theme.bg_input;
-                                                    rm-ta := TouchArea {
-                                                        mouse-cursor: pointer;
-                                                        clicked => { RunnerState.remove_queue_job(job.job_id); }
-                                                    }
-                                                    Text {
-                                                        text: "×";
-                                                        font-size: 13px;
-                                                        font-weight: 700;
-                                                        color: rm-ta.has-hover ? Theme.error : Theme.text_secondary;
-                                                        horizontal-alignment: center;
-                                                        vertical-alignment: center;
+                                                    Rectangle {
+                                                        width: 22px;
+                                                        height: 22px;
+                                                        border-radius: 4px;
+                                                        border-width: 1px;
+                                                        border-color: rm-ta.has-hover ? Theme.error : Theme.border;
+                                                        background: rm-ta.pressed ? Theme.bg_button_pressed
+                                                            : rm-ta.has-hover ? Theme.bg_button_hover : Theme.bg_input;
+                                                        rm-ta := TouchArea {
+                                                            mouse-cursor: pointer;
+                                                            clicked => { RunnerState.remove_queue_job(job.job_id); }
+                                                        }
+                                                        Text {
+                                                            width: 100%;
+                                                            height: 100%;
+                                                            text: "×";
+                                                            font-size: 13px;
+                                                            font-weight: 700;
+                                                            color: rm-ta.has-hover ? Theme.error : Theme.text_secondary;
+                                                            horizontal-alignment: center;
+                                                            vertical-alignment: center;
+                                                        }
                                                     }
                                                 }
                                             }
